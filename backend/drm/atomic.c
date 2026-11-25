@@ -1,4 +1,5 @@
 #include <drm_fourcc.h>
+#include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -234,10 +235,12 @@ static bool create_hdr_output_metadata_blob(struct wlr_drm_backend *drm,
 				.x = convert_cta861_color_coord(img_desc->mastering_display_primaries.white.x),
 				.y = convert_cta861_color_coord(img_desc->mastering_display_primaries.white.y),
 			},
-			.max_display_mastering_luminance = img_desc->mastering_luminance.max,
-			.min_display_mastering_luminance = img_desc->mastering_luminance.min * 0.0001,
-			.max_cll = img_desc->max_cll,
-			.max_fall = img_desc->max_fall,
+			.max_display_mastering_luminance = (uint16_t)fmin(65535.0,
+				round(fmax(0.0, img_desc->mastering_luminance.max))),
+			.min_display_mastering_luminance = (uint16_t)fmin(65535.0,
+				round(fmax(0.0, img_desc->mastering_luminance.min) * 10000.0)),
+			.max_cll = (uint16_t)(img_desc->max_cll > 65535u ? 65535u : img_desc->max_cll),
+			.max_fall = (uint16_t)(img_desc->max_fall > 65535u ? 65535u : img_desc->max_fall),
 		},
 	};
 	if (drmModeCreatePropertyBlob(drm->fd, &metadata, sizeof(metadata), blob_id) != 0) {
