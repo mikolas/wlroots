@@ -197,8 +197,16 @@ float wlr_kfx_output_get_hdr_headroom(struct wlr_output *output) {
 			output->image_description->transfer_function, &dst_lum);
 		float ref = (state != NULL && state->sdr_white_nits > 0.0f) ?
 			state->sdr_white_nits : dst_lum.reference;
-		float peak = (state != NULL && state->peak_luminance_nits > 0.0f) ?
-			state->peak_luminance_nits : dst_lum.max;
+		float peak = 0.0f;
+		if (state != NULL && state->peak_luminance_nits > 0.0f) {
+			peak = state->peak_luminance_nits;
+		} else if (output->image_description->mastering_luminance.max > 0.0) {
+			peak = (float)output->image_description->mastering_luminance.max;
+		} else if (output->image_description->max_cll > 0) {
+			peak = (float)output->image_description->max_cll;
+		} else {
+			peak = dst_lum.max;
+		}
 		if (ref > 0.0f && peak > ref) {
 			return peak / ref;
 		}
@@ -249,17 +257,27 @@ static float kfx_linear_to_pq(float x) {
 	return powf((c1 + c2 * pow_n) / (1.0f + c3 * pow_n), m);
 }
 
-bool kfx_output_get_tonemap_max_pq(struct wlr_output *output, float *out_max_pq) {
+bool kfx_output_get_tonemap_max_pq(struct wlr_output *output,
+		const struct wlr_output_image_description *img_desc, float *out_max_pq) {
 	if (out_max_pq != NULL) {
 		*out_max_pq = 0.0f;
 	}
 	struct kfx_output_state *state = kfx_output_get_or_create_state(output, false);
-	if (state == NULL || !state->tonemap ||
-			state->peak_luminance_nits <= 0.0f ||
-			state->peak_luminance_nits >= 10000.0f) {
+	if (state == NULL || !state->tonemap) {
 		return false;
 	}
-	float max_pq = kfx_linear_to_pq(state->peak_luminance_nits / 10000.0f);
+	float peak = state->peak_luminance_nits;
+	if (peak <= 0.0f && img_desc != NULL) {
+		if (img_desc->mastering_luminance.max > 0.0) {
+			peak = (float)img_desc->mastering_luminance.max;
+		} else if (img_desc->max_cll > 0) {
+			peak = (float)img_desc->max_cll;
+		}
+	}
+	if (peak <= 0.0f || peak >= 10000.0f) {
+		return false;
+	}
+	float max_pq = kfx_linear_to_pq(peak / 10000.0f);
 	if (max_pq <= 0.0f || max_pq >= 1.0f) {
 		return false;
 	}

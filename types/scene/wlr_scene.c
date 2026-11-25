@@ -337,6 +337,7 @@ struct render_data {
 
 	struct wlr_render_pass *render_pass;
 	pixman_region32_t damage;
+	float hdr_sdr_white_nits;
 };
 
 static void logical_to_buffer_coords(pixman_region32_t *region, const struct render_data *data,
@@ -1554,6 +1555,10 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 		struct wlr_color_luminances src_lum, srgb_lum;
 		wlr_color_transfer_function_get_default_luminance(
 			scene_buffer->transfer_function, &src_lum);
+		if (scene_buffer->transfer_function == WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ &&
+				data->hdr_sdr_white_nits > 0.0f) {
+			src_lum.reference = data->hdr_sdr_white_nits;
+		}
 		wlr_color_transfer_function_get_default_luminance(
 			WLR_COLOR_TRANSFER_FUNCTION_SRGB, &srgb_lum);
 		float luminance_multiplier = get_luminance_multiplier(&src_lum, &srgb_lum);
@@ -2395,9 +2400,12 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 	enum wlr_scene_debug_damage_option debug_damage =
 		scene_output->scene->debug_damage_option;
 
+	const struct wlr_output_image_description *output_description =
+		output_pending_image_description(output, state);
 	bool kfx_color_dirty = kfx_output_consume_color_dirty(output);
 	if (kfx_color_dirty ||
-			scene_output->prev_supplied_color_transform != options->color_transform) {
+			scene_output->prev_supplied_color_transform != options->color_transform ||
+			(state->committed & WLR_OUTPUT_STATE_IMAGE_DESCRIPTION)) {
 		scene_output_damage_whole(scene_output);
 	}
 
@@ -2411,11 +2419,18 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 		}
 	}
 
+	float hdr_sdr_white = 0.0f;
+	if (output_description != NULL &&
+			output_description->transfer_function == WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ) {
+		float sdr_w = kfx_output_get_sdr_white_nits(output);
+		hdr_sdr_white = (sdr_w > 0.0f) ? sdr_w : 203.0f;
+	}
 	struct render_data render_data = {
 		.transform = output->transform,
 		.scale = output->scale,
 		.logical = { .x = scene_output->x, .y = scene_output->y },
 		.output = scene_output,
+		.hdr_sdr_white_nits = hdr_sdr_white,
 	};
 
 	int resolution_width, resolution_height;
@@ -2587,8 +2602,6 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 			|| scene_output->prev_supplied_color_transform != options->color_transform
 			|| (state->committed & WLR_OUTPUT_STATE_IMAGE_DESCRIPTION)
 			|| kfx_color_dirty) {
-		const struct wlr_output_image_description *output_description =
-			output_pending_image_description(output, state);
 		if (!scene_output_combine_color_transforms(scene_output, options->color_transform,
 				output_description, render_gamma_lut)) {
 			wlr_buffer_unlock(buffer);
@@ -2612,7 +2625,7 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 		wlr_kfx_render_pass_set_dither(render_pass, true);
 	}
 	float tonemap_max_pq = 0.0f;
-	if (kfx_output_get_tonemap_max_pq(output, &tonemap_max_pq)) {
+	if (kfx_output_get_tonemap_max_pq(output, output_description, &tonemap_max_pq)) {
 		wlr_kfx_render_pass_set_tonemap(render_pass, true, tonemap_max_pq);
 	}
 

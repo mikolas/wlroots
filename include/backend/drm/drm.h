@@ -222,6 +222,11 @@ struct wlr_drm_connector {
 	uint32_t colorspace;
 	uint32_t hdr_output_metadata;
 
+	/* Decoded HDR10 luminance caps from CTA-861 / DisplayID 2.0 (0 if unset) */
+	float hdr_max_cll_nits;
+	float hdr_max_fall_nits;
+	float hdr_min_luma_nits;
+
 	int32_t refresh;
 };
 

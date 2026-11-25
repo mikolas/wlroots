@@ -11,6 +11,8 @@
 
 #include <pixman.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <wlr/util/addon.h>
 #include <wlr/util/box.h>
 
@@ -64,6 +66,17 @@ void wlr_kfx_output_set_tonemap(struct wlr_output *output, bool enable_tonemap,
 	float peak_luminance_nits);
 bool wlr_kfx_output_get_tonemap(struct wlr_output *output, float *out_peak_luminance_nits);
 float wlr_kfx_output_get_hdr_headroom(struct wlr_output *output);
+
+struct wlr_kfx_output_hdr_caps {
+	bool supported;      /* BT.2020 + ST2084 PQ (and DRM props on live connectors) */
+	float max_cll_nits;  /* EDID desired content max luminance (0 if unset) */
+	float max_fall_nits; /* EDID desired content max frame-avg (0 if unset) */
+	float min_luma_nits; /* EDID desired content min luminance (0 if unset) */
+};
+bool wlr_kfx_edid_parse_hdr_caps(const uint8_t *edid, size_t len,
+	struct wlr_kfx_output_hdr_caps *out);
+bool wlr_kfx_output_get_hdr_caps(struct wlr_output *output,
+	struct wlr_kfx_output_hdr_caps *out);
 
 bool wlr_kfx_scene_output_damage_intersects(struct wlr_scene_output *scene_output,
 	const struct wlr_box *box);

@@ -13,6 +13,7 @@
 #include <wayland-util.h>
 #include <wlr/backend/interface.h>
 #include <wlr/interfaces/wlr_output.h>
+#include <wlr/kfx/scene.h>
 #include <wlr/render/drm_syncobj.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/util/box.h>
@@ -2249,4 +2250,22 @@ void drm_lease_destroy(struct wlr_drm_lease *lease) {
 
 	free(lease);
 	scan_drm_connectors(drm, NULL);
+}
+
+bool wlr_kfx_output_get_hdr_caps(struct wlr_output *output,
+		struct wlr_kfx_output_hdr_caps *out) {
+	if (out == NULL) {
+		return false;
+	}
+	*out = (struct wlr_kfx_output_hdr_caps){0};
+	if (output == NULL || !wlr_output_is_drm(output)) {
+		return false;
+	}
+	struct wlr_drm_connector *conn = get_drm_connector_from_output(output);
+	out->supported = (output->supported_primaries & WLR_COLOR_NAMED_PRIMARIES_BT2020) &&
+		(output->supported_transfer_functions & WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ);
+	out->max_cll_nits = conn->hdr_max_cll_nits;
+	out->max_fall_nits = conn->hdr_max_fall_nits;
+	out->min_luma_nits = conn->hdr_min_luma_nits;
+	return true;
 }
