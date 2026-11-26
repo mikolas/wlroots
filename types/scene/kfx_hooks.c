@@ -16,6 +16,7 @@ struct kfx_output_state {
 	bool color_dirty;
 	float sdr_white_nits;
 	float peak_luminance_nits;
+	float brightness;
 };
 
 static const int kfx_hook_addon_owner = 0;
@@ -117,7 +118,8 @@ static struct kfx_output_state *kfx_output_get_or_create_state(
 static void kfx_output_cleanup_state_if_idle(struct kfx_output_state *state) {
 	if (state != NULL && !state->require_two_pass && !state->dither &&
 			!state->tonemap && state->sdr_white_nits <= 0.0f &&
-			state->peak_luminance_nits <= 0.0f && !state->color_dirty) {
+			state->peak_luminance_nits <= 0.0f && state->brightness <= 0.0f &&
+			!state->color_dirty) {
 		kfx_output_addon_destroy(&state->addon);
 	}
 }
@@ -215,10 +217,35 @@ float wlr_kfx_output_get_hdr_headroom(struct wlr_output *output) {
 	return 1.0f;
 }
 
+void wlr_kfx_output_set_brightness(struct wlr_output *output, float brightness) {
+	float norm = 0.0f;
+	if (isfinite(brightness) && brightness > 0.0f && brightness < 0.9999f) {
+		norm = brightness < 0.05f ? 0.05f : brightness;
+	}
+	struct kfx_output_state *state =
+		kfx_output_get_or_create_state(output, norm > 0.0f);
+	if (state == NULL) {
+		return;
+	}
+	float old_eff = state->brightness > 0.0f ? state->brightness : 1.0f;
+	float new_eff = norm > 0.0f ? norm : 1.0f;
+	if (fabsf(old_eff - new_eff) > 1e-4f) {
+		state->brightness = norm;
+		state->color_dirty = true;
+	} else {
+		state->brightness = norm;
+	}
+	kfx_output_cleanup_state_if_idle(state);
+}
+
+float wlr_kfx_output_get_brightness(struct wlr_output *output) {
+	return kfx_output_get_brightness(output);
+}
+
 bool kfx_output_requires_two_pass(struct wlr_output *output) {
 	struct kfx_output_state *state = kfx_output_get_or_create_state(output, false);
 	return state != NULL && (state->require_two_pass || state->dither ||
-		state->tonemap || state->sdr_white_nits > 0.0f);
+		state->tonemap || state->sdr_white_nits > 0.0f || state->brightness > 0.0f);
 }
 
 bool kfx_output_get_dither(struct wlr_output *output) {
@@ -241,6 +268,11 @@ float kfx_output_get_sdr_white_nits(struct wlr_output *output) {
 	return state != NULL ? state->sdr_white_nits : 0.0f;
 }
 
+float kfx_output_get_brightness(struct wlr_output *output) {
+	struct kfx_output_state *state = kfx_output_get_or_create_state(output, false);
+	return (state != NULL && state->brightness > 0.0f) ? state->brightness : 1.0f;
+}
+
 static float kfx_linear_to_pq(float x) {
 	const float c1 = 0.8359375f;
 	const float c2 = 18.8515625f;
@@ -257,10 +289,14 @@ static float kfx_linear_to_pq(float x) {
 	return powf((c1 + c2 * pow_n) / (1.0f + c3 * pow_n), m);
 }
 
-bool kfx_output_get_tonemap_max_pq(struct wlr_output *output,
-		const struct wlr_output_image_description *img_desc, float *out_max_pq) {
+bool kfx_output_get_tonemap_params(struct wlr_output *output,
+		const struct wlr_output_image_description *img_desc,
+		float *out_max_pq, float *out_knee_pq) {
 	if (out_max_pq != NULL) {
 		*out_max_pq = 0.0f;
+	}
+	if (out_knee_pq != NULL) {
+		*out_knee_pq = 0.0f;
 	}
 	struct kfx_output_state *state = kfx_output_get_or_create_state(output, false);
 	if (state == NULL || !state->tonemap) {
@@ -277,12 +313,34 @@ bool kfx_output_get_tonemap_max_pq(struct wlr_output *output,
 	if (peak <= 0.0f || peak >= 10000.0f) {
 		return false;
 	}
-	float max_pq = kfx_linear_to_pq(peak / 10000.0f);
+	float brightness = kfx_output_get_brightness(output);
+	float eff_peak = peak * brightness;
+	if (eff_peak <= 0.0f || eff_peak >= 10000.0f) {
+		return false;
+	}
+	float max_pq = kfx_linear_to_pq(eff_peak / 10000.0f);
 	if (max_pq <= 0.0f || max_pq >= 1.0f) {
 		return false;
+	}
+	float knee_pq = 0.0f;
+	float sdr_w = (state->sdr_white_nits > 0.0f) ? state->sdr_white_nits : 203.0f;
+	float eff_sdr = sdr_w * brightness;
+	if (eff_sdr > 0.0f && eff_sdr < eff_peak) {
+		knee_pq = kfx_linear_to_pq(eff_sdr / 10000.0f);
+		if (knee_pq > max_pq * 0.90f) {
+			knee_pq = max_pq * 0.90f;
+		}
 	}
 	if (out_max_pq != NULL) {
 		*out_max_pq = max_pq;
 	}
+	if (out_knee_pq != NULL) {
+		*out_knee_pq = knee_pq;
+	}
 	return true;
+}
+
+bool kfx_output_get_tonemap_max_pq(struct wlr_output *output,
+		const struct wlr_output_image_description *img_desc, float *out_max_pq) {
+	return kfx_output_get_tonemap_params(output, img_desc, out_max_pq, NULL);
 }

@@ -62,6 +62,8 @@ void wlr_kfx_output_set_two_pass(struct wlr_output *output, bool require_two_pas
 void wlr_kfx_output_set_dither(struct wlr_output *output, bool enable_dither);
 void wlr_kfx_output_set_sdr_white_nits(struct wlr_output *output, float sdr_white_nits);
 float wlr_kfx_output_get_sdr_white_nits(struct wlr_output *output);
+void wlr_kfx_output_set_brightness(struct wlr_output *output, float brightness);
+float wlr_kfx_output_get_brightness(struct wlr_output *output);
 void wlr_kfx_output_set_tonemap(struct wlr_output *output, bool enable_tonemap,
 	float peak_luminance_nits);
 bool wlr_kfx_output_get_tonemap(struct wlr_output *output, float *out_peak_luminance_nits);

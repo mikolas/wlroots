@@ -389,6 +389,7 @@ struct wlr_vk_frag_output_pcr_data {
 	float lut_3d_offset;
 	float lut_3d_scale;
 	float tonemap_max_pq;
+	float tonemap_knee_pq;
 };
 
 struct wlr_vk_texture_view {
@@ -455,6 +456,7 @@ struct wlr_vk_render_pass {
 	bool kfx_dither;
 	bool kfx_tonemap;
 	float kfx_tonemap_max_pq;
+	float kfx_tonemap_knee_pq;
 	struct wl_list kfx_ubo_slabs; // struct kfx_vk_ubo_slab.link
 	struct wl_list kfx_temp_ds;   // struct kfx_vk_temp_ds.link
 	struct wl_array kfx_sampled_targets; // struct wlr_kfx_target *

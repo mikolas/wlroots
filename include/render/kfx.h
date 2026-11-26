@@ -25,6 +25,7 @@ struct wlr_render_pass *vulkan_begin_buffer_pass_with_flags(
 void kfx_vk_render_pass_set_dither(struct wlr_render_pass *pass, bool enable_dither);
 void kfx_vk_render_pass_set_tonemap(struct wlr_render_pass *pass,
 	bool enable_tonemap, float max_pq);
+void kfx_vk_render_pass_set_tonemap_knee(struct wlr_render_pass *pass, float knee_pq);
 
 struct wlr_kfx_shader *kfx_vk_shader_create(struct wlr_renderer *renderer,
 	const uint32_t *spirv, size_t len,

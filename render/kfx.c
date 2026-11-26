@@ -93,6 +93,17 @@ void wlr_kfx_render_pass_set_tonemap(struct wlr_render_pass *pass,
 #endif
 }
 
+void wlr_kfx_render_pass_set_tonemap_knee(struct wlr_render_pass *pass, float knee_pq) {
+#if WLR_HAS_VULKAN_RENDERER
+	if (pass != NULL) {
+		kfx_vk_render_pass_set_tonemap_knee(pass, knee_pq);
+	}
+#else
+	(void)pass;
+	(void)knee_pq;
+#endif
+}
+
 struct wlr_kfx_target *wlr_kfx_target_acquire(struct wlr_renderer *renderer,
 		int width, int height) {
 #if WLR_HAS_VULKAN_RENDERER

@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wlr/backend.h>
@@ -1563,14 +1564,55 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			WLR_COLOR_TRANSFER_FUNCTION_SRGB, &srgb_lum);
 		float luminance_multiplier = get_luminance_multiplier(&src_lum, &srgb_lum);
 
+		struct wlr_fbox src_box = scene_buffer->src_box;
+		struct wlr_fbox eff_src = src_box;
+		enum wlr_scale_filter_mode filter_mode = scene_buffer->filter_mode;
+		bool src_integer = true;
+		if (wlr_fbox_empty(&eff_src)) {
+			eff_src = (struct wlr_fbox){
+				.width = texture->width,
+				.height = texture->height,
+			};
+		} else {
+			src_integer =
+				fabs(eff_src.x - round(eff_src.x)) < 1e-3 &&
+				fabs(eff_src.y - round(eff_src.y)) < 1e-3 &&
+				fabs(eff_src.width - round(eff_src.width)) < 1e-3 &&
+				fabs(eff_src.height - round(eff_src.height)) < 1e-3;
+		}
+		if (src_integer && eff_src.width >= 8.0 && eff_src.height >= 8.0) {
+			bool rotated = (transform & WL_OUTPUT_TRANSFORM_90) != 0;
+			int src_dst_w = (int)lround(rotated ? eff_src.height : eff_src.width);
+			int src_dst_h = (int)lround(rotated ? eff_src.width : eff_src.height);
+			if (dst_box.width == src_dst_w && dst_box.height == src_dst_h) {
+				filter_mode = WLR_SCALE_FILTER_NEAREST;
+			} else if (floor(data->scale) != data->scale &&
+					abs(dst_box.width - src_dst_w) <= 1 &&
+					abs(dst_box.height - src_dst_h) <= 1) {
+				double want_w = rotated ? (double)dst_box.height : (double)dst_box.width;
+				double want_h = rotated ? (double)dst_box.width : (double)dst_box.height;
+				if ((want_w > 0.0 && want_w < eff_src.width) ||
+						(want_h > 0.0 && want_h < eff_src.height)) {
+					src_box = eff_src;
+					if (want_w > 0.0 && want_w < src_box.width) {
+						src_box.width = want_w;
+					}
+					if (want_h > 0.0 && want_h < src_box.height) {
+						src_box.height = want_h;
+					}
+				}
+				filter_mode = WLR_SCALE_FILTER_NEAREST;
+			}
+		}
+
 		wlr_render_pass_add_texture(data->render_pass, &(struct wlr_render_texture_options) {
 			.texture = texture,
-			.src_box = scene_buffer->src_box,
+			.src_box = src_box,
 			.dst_box = dst_box,
 			.transform = transform,
 			.clip = &render_region,
 			.alpha = &scene_buffer->opacity,
-			.filter_mode = scene_buffer->filter_mode,
+			.filter_mode = filter_mode,
 			.blend_mode = !data->output->scene->calculate_visibility ||
 					!pixman_region32_empty(&opaque) ?
 				WLR_RENDER_BLEND_MODE_PREMULTIPLIED : WLR_RENDER_BLEND_MODE_NONE,
@@ -2320,6 +2362,7 @@ static bool scene_output_combine_color_transforms(
 			dst_lum.reference = sdr_white_nits;
 		}
 		float luminance_multiplier = get_luminance_multiplier(&srgb_lum, &dst_lum);
+		luminance_multiplier *= kfx_output_get_brightness(scene_output->output);
 		for (int i = 0; i < 9; ++i) {
 			matrix[i] *= luminance_multiplier;
 		}
@@ -2625,8 +2668,11 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 		wlr_kfx_render_pass_set_dither(render_pass, true);
 	}
 	float tonemap_max_pq = 0.0f;
-	if (kfx_output_get_tonemap_max_pq(output, output_description, &tonemap_max_pq)) {
+	float tonemap_knee_pq = 0.0f;
+	if (kfx_output_get_tonemap_params(output, output_description,
+			&tonemap_max_pq, &tonemap_knee_pq)) {
 		wlr_kfx_render_pass_set_tonemap(render_pass, true, tonemap_max_pq);
+		wlr_kfx_render_pass_set_tonemap_knee(render_pass, tonemap_knee_pq);
 	}
 
 	render_data.render_pass = render_pass;

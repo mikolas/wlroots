@@ -24,7 +24,11 @@ bool kfx_output_requires_two_pass(struct wlr_output *output);
 bool kfx_output_get_dither(struct wlr_output *output);
 bool kfx_output_consume_color_dirty(struct wlr_output *output);
 float kfx_output_get_sdr_white_nits(struct wlr_output *output);
+float kfx_output_get_brightness(struct wlr_output *output);
 bool kfx_output_get_tonemap_max_pq(struct wlr_output *output,
 	const struct wlr_output_image_description *img_desc, float *out_max_pq);
+bool kfx_output_get_tonemap_params(struct wlr_output *output,
+	const struct wlr_output_image_description *img_desc,
+	float *out_max_pq, float *out_knee_pq);
 
 #endif

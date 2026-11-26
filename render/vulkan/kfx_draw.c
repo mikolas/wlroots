@@ -985,6 +985,22 @@ void kfx_vk_render_pass_set_tonemap(struct wlr_render_pass *wlr_pass,
 	bool active = enable_tonemap && max_pq > 0.0f && max_pq < 1.0f;
 	pass->kfx_tonemap = active;
 	pass->kfx_tonemap_max_pq = active ? max_pq : 0.0f;
+	if (!active) {
+		pass->kfx_tonemap_knee_pq = 0.0f;
+	}
+}
+
+void kfx_vk_render_pass_set_tonemap_knee(struct wlr_render_pass *wlr_pass,
+		float knee_pq) {
+	if (!vulkan_render_pass_is_vk(wlr_pass)) {
+		return;
+	}
+	struct wlr_vk_render_pass *pass = vulkan_get_render_pass(wlr_pass);
+	float clamped = 0.0f;
+	if (isfinite(knee_pq) && knee_pq > 0.0f) {
+		clamped = knee_pq >= 1.0f ? 1.0f : knee_pq;
+	}
+	pass->kfx_tonemap_knee_pq = clamped;
 }
 
 void kfx_vk_render_pass_add_draw(struct wlr_render_pass *wlr_pass,

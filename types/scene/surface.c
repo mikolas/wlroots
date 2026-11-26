@@ -68,6 +68,7 @@ static void get_surface_preferred_image_description(struct wlr_surface *surface,
 		.transfer_function = WLR_COLOR_TRANSFER_FUNCTION_GAMMA22,
 		.primaries = WLR_COLOR_NAMED_PRIMARIES_SRGB,
 	};
+	const struct wlr_output_image_description *best_desc = NULL;
 
 	struct wlr_surface_output *surface_output;
 	wl_list_for_each(surface_output, &surface->current_outputs, link) {
@@ -76,11 +77,17 @@ static void get_surface_preferred_image_description(struct wlr_surface *surface,
 		if (img_desc == NULL) {
 			continue;
 		}
+		bool picked = false;
 		if (get_tf_preference(preferred.transfer_function) < get_tf_preference(img_desc->transfer_function)) {
 			preferred.transfer_function = img_desc->transfer_function;
+			picked = true;
 		}
 		if (get_primaries_preference(preferred.primaries) < get_primaries_preference(img_desc->primaries)) {
 			preferred.primaries = img_desc->primaries;
+			picked = true;
+		}
+		if (best_desc == NULL || picked) {
+			best_desc = img_desc;
 		}
 	}
 
@@ -88,6 +95,22 @@ static void get_surface_preferred_image_description(struct wlr_surface *surface,
 		.tf_named = wlr_color_manager_v1_transfer_function_from_wlr(preferred.transfer_function),
 		.primaries_named = wlr_color_manager_v1_primaries_from_wlr(preferred.primaries),
 	};
+	if (best_desc != NULL && preferred.transfer_function == WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ) {
+		if (best_desc->mastering_display_primaries.red.x > 0.0f &&
+				best_desc->mastering_display_primaries.green.y > 0.0f &&
+				best_desc->mastering_display_primaries.blue.x > 0.0f &&
+				best_desc->mastering_display_primaries.white.x > 0.0f) {
+			out->has_mastering_display_primaries = true;
+			out->mastering_display_primaries = best_desc->mastering_display_primaries;
+		}
+		if (best_desc->mastering_luminance.max > 0.0) {
+			out->has_mastering_luminance = true;
+			out->mastering_luminance.min = best_desc->mastering_luminance.min;
+			out->mastering_luminance.max = best_desc->mastering_luminance.max;
+		}
+		out->max_cll = best_desc->max_cll;
+		out->max_fall = best_desc->max_fall;
+	}
 }
 
 static void handle_scene_buffer_outputs_update(

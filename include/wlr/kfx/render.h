@@ -55,6 +55,7 @@ struct wlr_render_pass *wlr_kfx_renderer_begin_buffer_pass(
 void wlr_kfx_render_pass_set_dither(struct wlr_render_pass *pass, bool enable_dither);
 void wlr_kfx_render_pass_set_tonemap(struct wlr_render_pass *pass,
 	bool enable_tonemap, float max_pq);
+void wlr_kfx_render_pass_set_tonemap_knee(struct wlr_render_pass *pass, float knee_pq);
 
 struct wlr_kfx_target *wlr_kfx_target_acquire(struct wlr_renderer *renderer,
 	int width, int height);

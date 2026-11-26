@@ -305,6 +305,7 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 			.lut_3d_offset = 0.5f / dim,
 			.lut_3d_scale = (float)(dim - 1) / dim,
 			.tonemap_max_pq = pass->kfx_tonemap ? pass->kfx_tonemap_max_pq : 0.0f,
+			.tonemap_knee_pq = pass->kfx_tonemap ? pass->kfx_tonemap_knee_pq : 0.0f,
 		};
 
 		encode_color_matrix(matrix, frag_pcr_data.matrix);
