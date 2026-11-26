@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,6 +22,8 @@ struct wlr_color_management_output_v1 {
 	struct wl_list link;
 
 	struct wl_listener output_destroy;
+	struct wl_listener output_commit;
+	struct wlr_image_description_v1_data last_data;
 };
 
 struct wlr_color_management_surface_v1_state {
@@ -149,6 +152,24 @@ static void image_desc_handle_get_information(struct wl_client *client,
 	wlr_color_transfer_function_get_default_luminance(
 		wlr_color_manager_v1_transfer_function_to_wlr(image_desc->data.tf_named), &luminances);
 
+	const struct wlr_color_primaries *target_primaries = &primaries;
+	if (image_desc->data.has_mastering_display_primaries) {
+		target_primaries = &image_desc->data.mastering_display_primaries;
+	}
+
+	float target_min = luminances.min;
+	float target_max = luminances.max;
+	if (image_desc->data.has_mastering_luminance &&
+			image_desc->data.mastering_luminance.max > image_desc->data.mastering_luminance.min) {
+		target_min = image_desc->data.mastering_luminance.min;
+		target_max = image_desc->data.mastering_luminance.max;
+	}
+	uint32_t target_min_u = (uint32_t)lround(fmax(0.0, (double)target_min * 10000.0));
+	uint32_t target_max_u = (uint32_t)lround(fmax(1.0, (double)target_max));
+	if ((uint64_t)target_max_u * 10000ULL <= (uint64_t)target_min_u) {
+		target_min_u = 0;
+	}
+
 	wp_image_description_info_v1_send_primaries_named(resource, image_desc->data.primaries_named);
 	wp_image_description_info_v1_send_primaries(resource,
 		encode_cie1931_coord(primaries.red.x), encode_cie1931_coord(primaries.red.y),
@@ -159,16 +180,36 @@ static void image_desc_handle_get_information(struct wl_client *client,
 	wp_image_description_info_v1_send_luminances(resource,
 		round(luminances.min * 10000), round(luminances.max),
 		round(luminances.reference));
-	// TODO: send mastering display primaries and luminances here when we add
-	// support for features.set_mastering_display_primaries
 	wp_image_description_info_v1_send_target_primaries(resource,
-		encode_cie1931_coord(primaries.red.x), encode_cie1931_coord(primaries.red.y),
-		encode_cie1931_coord(primaries.green.x), encode_cie1931_coord(primaries.green.y),
-		encode_cie1931_coord(primaries.blue.x), encode_cie1931_coord(primaries.blue.y),
-		encode_cie1931_coord(primaries.white.x), encode_cie1931_coord(primaries.white.y));
+		encode_cie1931_coord(target_primaries->red.x), encode_cie1931_coord(target_primaries->red.y),
+		encode_cie1931_coord(target_primaries->green.x), encode_cie1931_coord(target_primaries->green.y),
+		encode_cie1931_coord(target_primaries->blue.x), encode_cie1931_coord(target_primaries->blue.y),
+		encode_cie1931_coord(target_primaries->white.x), encode_cie1931_coord(target_primaries->white.y));
 	wp_image_description_info_v1_send_target_luminance(resource,
-		round(luminances.min * 10000), round(luminances.max));
-	// TODO: send target_max_cll and target_max_fall
+		target_min_u, target_max_u);
+	if (image_desc->data.max_cll > 0) {
+		uint32_t cll = image_desc->data.max_cll;
+		if (cll > target_max_u) {
+			cll = target_max_u;
+		}
+		wp_image_description_info_v1_send_target_max_cll(resource, cll);
+		if (image_desc->data.max_fall > 0) {
+			uint32_t fall = image_desc->data.max_fall;
+			if (fall > target_max_u) {
+				fall = target_max_u;
+			}
+			if (fall > cll) {
+				fall = cll;
+			}
+			wp_image_description_info_v1_send_target_max_fall(resource, fall);
+		}
+	} else if (image_desc->data.max_fall > 0) {
+		uint32_t fall = image_desc->data.max_fall;
+		if (fall > target_max_u) {
+			fall = target_max_u;
+		}
+		wp_image_description_info_v1_send_target_max_fall(resource, fall);
+	}
 	wp_image_description_info_v1_send_done(resource);
 	wl_resource_destroy(resource);
 }
@@ -251,6 +292,36 @@ static struct wlr_color_management_output_v1 *cm_output_from_resource(struct wl_
 	return wl_resource_get_user_data(resource);
 }
 
+static void build_output_image_description_data(struct wlr_output *output,
+		struct wlr_image_description_v1_data *data) {
+	*data = (struct wlr_image_description_v1_data){
+		.tf_named = WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA22,
+		.primaries_named = WP_COLOR_MANAGER_V1_PRIMARIES_SRGB,
+	};
+	if (output == NULL || output->image_description == NULL) {
+		return;
+	}
+	const struct wlr_output_image_description *img = output->image_description;
+	data->tf_named = wlr_color_manager_v1_transfer_function_from_wlr(img->transfer_function);
+	data->primaries_named = wlr_color_manager_v1_primaries_from_wlr(img->primaries);
+	if (img->transfer_function == WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ) {
+		if (img->mastering_display_primaries.red.x > 0.0f &&
+				img->mastering_display_primaries.green.y > 0.0f &&
+				img->mastering_display_primaries.blue.x > 0.0f &&
+				img->mastering_display_primaries.white.x > 0.0f) {
+			data->has_mastering_display_primaries = true;
+			data->mastering_display_primaries = img->mastering_display_primaries;
+		}
+		if (img->mastering_luminance.max > 0.0) {
+			data->has_mastering_luminance = true;
+			data->mastering_luminance.min = img->mastering_luminance.min;
+			data->mastering_luminance.max = img->mastering_luminance.max;
+		}
+		data->max_cll = img->max_cll;
+		data->max_fall = img->max_fall;
+	}
+}
+
 static void cm_output_handle_get_image_description(struct wl_client *client,
 		struct wl_resource *cm_output_resource, uint32_t id) {
 	struct wlr_color_management_output_v1 *cm_output = cm_output_from_resource(cm_output_resource);
@@ -261,15 +332,8 @@ static void cm_output_handle_get_image_description(struct wl_client *client,
 		return;
 	}
 
-	struct wlr_image_description_v1_data data = {
-		.tf_named = WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA22,
-		.primaries_named = WP_COLOR_MANAGER_V1_PRIMARIES_SRGB,
-	};
-	const struct wlr_output_image_description *image_desc = cm_output->output->image_description;
-	if (image_desc != NULL) {
-		data.tf_named = wlr_color_manager_v1_transfer_function_from_wlr(image_desc->transfer_function);
-		data.primaries_named = wlr_color_manager_v1_primaries_from_wlr(image_desc->primaries);
-	}
+	struct wlr_image_description_v1_data data = {0};
+	build_output_image_description_data(cm_output->output, &data);
 	image_desc_create_ready(cm_output->manager, cm_output_resource, id, &data, true);
 }
 
@@ -284,8 +348,25 @@ static void cm_output_destroy(struct wlr_color_management_output_v1 *cm_output) 
 	}
 	wl_resource_set_user_data(cm_output->resource, NULL); // make inert
 	wl_list_remove(&cm_output->output_destroy.link);
+	wl_list_remove(&cm_output->output_commit.link);
 	wl_list_remove(&cm_output->link);
 	free(cm_output);
+}
+
+static void cm_output_handle_output_commit(struct wl_listener *listener, void *data) {
+	struct wlr_color_management_output_v1 *cm_output =
+		wl_container_of(listener, cm_output, output_commit);
+	const struct wlr_output_event_commit *event = data;
+	if (!(event->state->committed & WLR_OUTPUT_STATE_IMAGE_DESCRIPTION)) {
+		return;
+	}
+	struct wlr_image_description_v1_data next = {0};
+	build_output_image_description_data(cm_output->output, &next);
+	if (img_desc_data_equal(&cm_output->last_data, &next)) {
+		return;
+	}
+	cm_output->last_data = next;
+	wp_color_management_output_v1_send_image_description_changed(cm_output->resource);
 }
 
 static void cm_output_handle_output_destroy(struct wl_listener *listener, void *data) {
@@ -741,9 +822,12 @@ static void manager_handle_get_output(struct wl_client *client,
 	cm_output->resource = cm_output_resource;
 	cm_output->manager = manager;
 	cm_output->output = output;
+	build_output_image_description_data(output, &cm_output->last_data);
 
 	cm_output->output_destroy.notify = cm_output_handle_output_destroy;
 	wl_signal_add(&output->events.destroy, &cm_output->output_destroy);
+	cm_output->output_commit.notify = cm_output_handle_output_commit;
+	wl_signal_add(&output->events.commit, &cm_output->output_commit);
 
 	wl_list_insert(&manager->outputs, &cm_output->link);
 	wl_resource_set_user_data(cm_output->resource, cm_output);

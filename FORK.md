@@ -53,6 +53,7 @@ Any break of the rules above is listed here with what breaks, why, the alternati
 | `kfx: quantize dithered output in FP32 in output.frag for cross-GPU 10-bit parity` | `kajo-only` | `local` | `render/vulkan/shaders/output.frag`, `FORK.md` |
 | `drm/atomic: encode min_display_mastering_luminance in 0.0001 cd/m² units` | `upstreamable` | `local` | `backend/drm/atomic.c` |
 | `kfx: add DisplayID 2.0 HDR fallback, fix PQ luminance scaling and auto-tonemap peak` | `kajo-only` | `local` | `backend/drm/drm.c`, `backend/drm/util.c`, `include/backend/drm/drm.h`, `include/types/wlr_scene.h`, `include/wlr/kfx/scene.h`, `types/scene/kfx_hooks.c`, `types/scene/wlr_scene.c`, `FORK.md` |
+| `color-management-v1: emit output image_description_changed and forward target primaries/luminances` | `upstreamable` | `local` | `types/wlr_color_management_v1.c`, `FORK.md` |
 
 Status values: `local`, `submitted !<MR>`, `merged in <version>`, `dropped (<reason>)`. "Touches" lists modified upstream files; new files are not listed.
 
