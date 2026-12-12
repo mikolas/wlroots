@@ -40,6 +40,7 @@ void kfx_vk_target_release(struct wlr_kfx_target *target);
 void kfx_vk_target_get_size(struct wlr_kfx_target *target,
 	int *width, int *height);
 struct wlr_render_pass *kfx_vk_target_begin_pass(struct wlr_kfx_target *target);
+bool kfx_vk_renderer_evict_idle_targets(struct wlr_renderer *renderer);
 bool kfx_vk_renderer_run_target_chain(struct wlr_renderer *renderer,
 	const struct wlr_kfx_target_draw_step *steps, size_t n_steps);
 

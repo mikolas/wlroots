@@ -19,6 +19,10 @@
 #define KFX_TARGET_BUCKET_ALIGN 64
 #define KFX_TARGET_MAX_DIM 16384
 #define KFX_TARGET_IDLE_EVICT_MS 5000
+#define KFX_TARGET_IDLE_MAX_BYTES (64u * 1024u * 1024u)
+#define KFX_TARGET_IDLE_MAX_COUNT 16u
+#define KFX_TARGET_REUSE_MAX_SLACK 256
+#define KFX_MULTI_DS_CACHE_CAP 64u
 
 struct kfx_vk_ubo_pool {
 	struct wl_list link;
@@ -42,12 +46,23 @@ struct kfx_vk_temp_ds {
 	VkDescriptorSet ds;
 };
 
+struct kfx_vk_multi_ds_entry {
+	struct wl_list link; // kfx_vk_state.multi_ds_cache (MRU at head, LRU at tail)
+	size_t n_inputs;
+	VkImageView image_views[WLR_KFX_MAX_INPUTS];
+	struct wlr_vk_descriptor_pool *pool;
+	VkDescriptorSet ds;
+	uint32_t in_flight_passes;
+	uint64_t last_used_timeline_point;
+};
+
 struct wlr_kfx_target {
 	struct wl_list link; // kfx_vk_state.targets
 	struct wlr_vk_renderer *renderer;
 	struct wlr_vk_render_format_setup *render_setup;
 	int width;
 	int height;
+	VkDeviceSize alloc_size;
 	VkImage image;
 	VkDeviceMemory memory;
 	VkImageView image_view;
@@ -56,6 +71,7 @@ struct wlr_kfx_target {
 	VkDescriptorSet ds_single;
 	bool transitioned;
 	bool in_use;
+	bool counted_idle;
 	uint64_t last_used_timeline_point;
 	int64_t last_released_ms;
 };
@@ -82,10 +98,14 @@ struct kfx_vk_state {
 	VkDescriptorSetLayout ubo_ds_layout;
 	VkPipelineLayout pipe_layouts[WLR_KFX_MAX_INPUTS + 1][2];
 	VkDeviceSize ubo_step;
-	struct wl_list ubo_pools;  // kfx_vk_ubo_pool.link
-	struct wl_list slabs_free; // kfx_vk_ubo_slab.link
-	struct wl_list shaders;    // wlr_kfx_shader.link
-	struct wl_list targets;    // wlr_kfx_target.link
+	struct wl_list ubo_pools;       // kfx_vk_ubo_pool.link
+	struct wl_list slabs_free;      // kfx_vk_ubo_slab.link
+	struct wl_list shaders;         // wlr_kfx_shader.link
+	struct wl_list targets;         // wlr_kfx_target.link (MRU at head, LRU at tail)
+	uint64_t idle_target_bytes;
+	size_t idle_target_count;
+	struct wl_list multi_ds_cache;  // kfx_vk_multi_ds_entry.link (MRU at head, LRU at tail)
+	size_t multi_ds_cache_count;
 };
 
 static VkDeviceSize align_up_size(VkDeviceSize v, VkDeviceSize align) {
@@ -121,6 +141,7 @@ static struct kfx_vk_state *kfx_vk_ensure_state(struct wlr_vk_renderer *renderer
 	wl_list_init(&kfx->slabs_free);
 	wl_list_init(&kfx->shaders);
 	wl_list_init(&kfx->targets);
+	wl_list_init(&kfx->multi_ds_cache);
 
 	VkPhysicalDeviceProperties phdev_props = {0};
 	vkGetPhysicalDeviceProperties(renderer->dev->phdev, &phdev_props);
@@ -650,12 +671,190 @@ void kfx_vk_shader_destroy(struct wlr_kfx_shader *shader) {
 	free(shader);
 }
 
+static void kfx_multi_ds_entry_destroy(struct wlr_vk_renderer *renderer,
+		struct kfx_vk_state *kfx, struct kfx_vk_multi_ds_entry *entry) {
+	wl_list_remove(&entry->link);
+	if (kfx != NULL && kfx->multi_ds_cache_count > 0) {
+		kfx->multi_ds_cache_count--;
+	}
+	if (entry->pool != NULL) {
+		vulkan_free_ds(renderer, entry->pool, entry->ds);
+	}
+	free(entry);
+}
+
+static void kfx_multi_ds_invalidate_view(struct wlr_vk_renderer *renderer,
+		struct kfx_vk_state *kfx, VkImageView image_view) {
+	if (kfx == NULL || image_view == VK_NULL_HANDLE) {
+		return;
+	}
+	struct kfx_vk_multi_ds_entry *entry, *tmp;
+	wl_list_for_each_safe(entry, tmp, &kfx->multi_ds_cache, link) {
+		bool matches = false;
+		for (size_t i = 0; i < entry->n_inputs; i++) {
+			if (entry->image_views[i] == image_view) {
+				matches = true;
+				break;
+			}
+		}
+		if (matches) {
+			kfx_multi_ds_entry_destroy(renderer, kfx, entry);
+		}
+	}
+}
+
+static void kfx_multi_ds_write_views(struct wlr_vk_renderer *renderer,
+		VkDescriptorSet ds, size_t n_inputs,
+		const VkImageView image_views[WLR_KFX_MAX_INPUTS]) {
+	VkDescriptorImageInfo img_infos[WLR_KFX_MAX_INPUTS];
+	VkWriteDescriptorSet writes[WLR_KFX_MAX_INPUTS];
+	for (size_t i = 0; i < n_inputs; i++) {
+		img_infos[i] = (VkDescriptorImageInfo){
+			.sampler = VK_NULL_HANDLE,
+			.imageView = image_views[i],
+			.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		};
+		writes[i] = (VkWriteDescriptorSet){
+			.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+			.dstSet = ds,
+			.dstBinding = (uint32_t)i,
+			.descriptorCount = 1,
+			.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+			.pImageInfo = &img_infos[i],
+		};
+	}
+	vkUpdateDescriptorSets(renderer->dev->dev, (uint32_t)n_inputs, writes, 0, NULL);
+}
+
+static bool kfx_multi_ds_acquire(struct wlr_vk_renderer *renderer,
+		struct kfx_vk_state *kfx, size_t n_inputs,
+		struct wlr_kfx_target *const inputs[WLR_KFX_MAX_INPUTS],
+		struct wl_list *fallback_temp_ds,
+		struct kfx_vk_multi_ds_entry **out_cached_entry,
+		VkDescriptorSet *out_ds) {
+	VkImageView views[WLR_KFX_MAX_INPUTS] = {0};
+	for (size_t i = 0; i < n_inputs; i++) {
+		views[i] = inputs[i]->image_view;
+	}
+
+	struct kfx_vk_multi_ds_entry *entry;
+	wl_list_for_each(entry, &kfx->multi_ds_cache, link) {
+		if (entry->n_inputs != n_inputs) {
+			continue;
+		}
+		bool same = true;
+		for (size_t i = 0; i < n_inputs; i++) {
+			if (entry->image_views[i] != views[i]) {
+				same = false;
+				break;
+			}
+		}
+		if (same) {
+			wl_list_remove(&entry->link);
+			wl_list_insert(&kfx->multi_ds_cache, &entry->link);
+			*out_cached_entry = entry;
+			*out_ds = entry->ds;
+			return true;
+		}
+	}
+
+	if (kfx->multi_ds_cache_count >= KFX_MULTI_DS_CACHE_CAP &&
+			renderer->timeline_semaphore != VK_NULL_HANDLE) {
+		uint64_t current_point = 0;
+		VkResult res = renderer->dev->api.vkGetSemaphoreCounterValueKHR(
+			renderer->dev->dev, renderer->timeline_semaphore, &current_point);
+		if (res == VK_SUCCESS) {
+			struct kfx_vk_multi_ds_entry *cand, *tmp;
+			wl_list_for_each_reverse_safe(cand, tmp, &kfx->multi_ds_cache, link) {
+				if (cand->in_flight_passes == 0 &&
+						cand->last_used_timeline_point <= current_point) {
+					kfx_multi_ds_entry_destroy(renderer, kfx, cand);
+					break;
+				}
+			}
+		}
+	}
+
+	if (kfx->multi_ds_cache_count < KFX_MULTI_DS_CACHE_CAP) {
+		entry = calloc(1, sizeof(*entry));
+		if (entry == NULL) {
+			return false;
+		}
+		entry->pool = vulkan_alloc_texture_ds(renderer,
+			kfx->sampler_ds_layouts[n_inputs], &entry->ds);
+		if (entry->pool == NULL) {
+			free(entry);
+			return false;
+		}
+		entry->n_inputs = n_inputs;
+		memcpy(entry->image_views, views, sizeof(views));
+		kfx_multi_ds_write_views(renderer, entry->ds, n_inputs, views);
+		wl_list_insert(&kfx->multi_ds_cache, &entry->link);
+		kfx->multi_ds_cache_count++;
+		*out_cached_entry = entry;
+		*out_ds = entry->ds;
+		return true;
+	}
+
+	struct kfx_vk_temp_ds *temp = calloc(1, sizeof(*temp));
+	if (temp == NULL) {
+		return false;
+	}
+	temp->pool = vulkan_alloc_texture_ds(renderer,
+		kfx->sampler_ds_layouts[n_inputs], &temp->ds);
+	if (temp->pool == NULL) {
+		free(temp);
+		return false;
+	}
+	kfx_multi_ds_write_views(renderer, temp->ds, n_inputs, views);
+	wl_list_insert(fallback_temp_ds, &temp->link);
+	*out_cached_entry = NULL;
+	*out_ds = temp->ds;
+	return true;
+}
+
+static bool kfx_multi_ds_record(struct wl_array *list,
+		struct kfx_vk_multi_ds_entry *entry) {
+	if (entry == NULL) {
+		return true;
+	}
+	struct kfx_vk_multi_ds_entry **slot;
+	wl_array_for_each(slot, list) {
+		if (*slot == entry) {
+			return true;
+		}
+	}
+	slot = wl_array_add(list, sizeof(*slot));
+	if (slot == NULL) {
+		wlr_log_errno(WLR_ERROR, "Allocation failed");
+		return false;
+	}
+	*slot = entry;
+	entry->in_flight_passes++;
+	return true;
+}
+
 static void kfx_target_destroy(struct wlr_kfx_target *target) {
 	if (target == NULL) {
 		return;
 	}
 	struct wlr_vk_renderer *renderer = target->renderer;
+	struct kfx_vk_state *kfx = renderer->kfx;
 	VkDevice dev = renderer->dev->dev;
+	if (target->counted_idle && kfx != NULL) {
+		target->counted_idle = false;
+		if (kfx->idle_target_count > 0) {
+			kfx->idle_target_count--;
+		}
+		if (kfx->idle_target_bytes >= target->alloc_size) {
+			kfx->idle_target_bytes -= target->alloc_size;
+		} else {
+			kfx->idle_target_bytes = 0;
+		}
+	}
+	if (target->image_view != VK_NULL_HANDLE && kfx != NULL) {
+		kfx_multi_ds_invalidate_view(renderer, kfx, target->image_view);
+	}
 	wl_list_remove(&target->link);
 	if (target->ds_pool != NULL) {
 		vulkan_free_ds(renderer, target->ds_pool, target->ds_single);
@@ -683,7 +882,7 @@ static int64_t kfx_now_ms(void) {
 
 static void kfx_evict_idle_targets(struct wlr_vk_renderer *renderer,
 		struct kfx_vk_state *kfx, int64_t now_ms) {
-	if (kfx == NULL || wl_list_empty(&kfx->targets) ||
+	if (kfx == NULL || kfx->idle_target_count == 0 ||
 			renderer->timeline_semaphore == VK_NULL_HANDLE) {
 		return;
 	}
@@ -698,6 +897,32 @@ static void kfx_evict_idle_targets(struct wlr_vk_renderer *renderer,
 		if (!cand->in_use && cand->last_released_ms > 0 &&
 				(now_ms - cand->last_released_ms) >= KFX_TARGET_IDLE_EVICT_MS &&
 				cand->last_used_timeline_point <= current_point) {
+			kfx_target_destroy(cand);
+		}
+	}
+}
+
+static void kfx_evict_over_cap(struct wlr_vk_renderer *renderer,
+		struct kfx_vk_state *kfx) {
+	if (kfx == NULL ||
+			(kfx->idle_target_bytes <= KFX_TARGET_IDLE_MAX_BYTES &&
+			 kfx->idle_target_count <= KFX_TARGET_IDLE_MAX_COUNT) ||
+			renderer->timeline_semaphore == VK_NULL_HANDLE) {
+		return;
+	}
+	uint64_t current_point = 0;
+	VkResult res = renderer->dev->api.vkGetSemaphoreCounterValueKHR(
+		renderer->dev->dev, renderer->timeline_semaphore, &current_point);
+	if (res != VK_SUCCESS) {
+		return;
+	}
+	struct wlr_kfx_target *cand, *tmp;
+	wl_list_for_each_reverse_safe(cand, tmp, &kfx->targets, link) {
+		if (kfx->idle_target_bytes <= KFX_TARGET_IDLE_MAX_BYTES &&
+				kfx->idle_target_count <= KFX_TARGET_IDLE_MAX_COUNT) {
+			break;
+		}
+		if (!cand->in_use && cand->last_used_timeline_point <= current_point) {
 			kfx_target_destroy(cand);
 		}
 	}
@@ -719,18 +944,53 @@ struct wlr_kfx_target *kfx_vk_target_acquire(struct wlr_renderer *wlr_renderer,
 	int width = (req_width + KFX_TARGET_BUCKET_ALIGN - 1) & ~(KFX_TARGET_BUCKET_ALIGN - 1);
 	int height = (req_height + KFX_TARGET_BUCKET_ALIGN - 1) & ~(KFX_TARGET_BUCKET_ALIGN - 1);
 	int64_t now_ms = kfx_now_ms();
+	uint64_t req_area = (uint64_t)width * (uint64_t)height;
 
+	struct wlr_kfx_target *best = NULL;
+	uint64_t best_area = UINT64_MAX;
 	struct wlr_kfx_target *cand;
 	wl_list_for_each(cand, &kfx->targets, link) {
-		if (!cand->in_use && cand->width == width && cand->height == height) {
-			cand->in_use = true;
-			cand->last_released_ms = 0;
-			kfx_evict_idle_targets(renderer, kfx, now_ms);
-			return cand;
+		if (cand->in_use || cand->width < width || cand->height < height) {
+			continue;
+		}
+		if (cand->width > width + KFX_TARGET_REUSE_MAX_SLACK ||
+				cand->height > height + KFX_TARGET_REUSE_MAX_SLACK) {
+			continue;
+		}
+		uint64_t cand_area = (uint64_t)cand->width * (uint64_t)cand->height;
+		if (cand_area * 2 > req_area * 3) {
+			continue;
+		}
+		if (cand_area < best_area) {
+			best = cand;
+			best_area = cand_area;
+			if (cand_area == req_area) {
+				break;
+			}
 		}
 	}
 
+	if (best != NULL) {
+		best->in_use = true;
+		best->last_released_ms = 0;
+		if (best->counted_idle) {
+			best->counted_idle = false;
+			if (kfx->idle_target_count > 0) {
+				kfx->idle_target_count--;
+			}
+			if (kfx->idle_target_bytes >= best->alloc_size) {
+				kfx->idle_target_bytes -= best->alloc_size;
+			} else {
+				kfx->idle_target_bytes = 0;
+			}
+		}
+		kfx_evict_idle_targets(renderer, kfx, now_ms);
+		kfx_evict_over_cap(renderer, kfx);
+		return best;
+	}
+
 	kfx_evict_idle_targets(renderer, kfx, now_ms);
+	kfx_evict_over_cap(renderer, kfx);
 
 	const struct wlr_vk_format *fmt = vulkan_get_format_from_drm(DRM_FORMAT_ABGR16161616F);
 	if (fmt == NULL) {
@@ -777,6 +1037,7 @@ struct wlr_kfx_target *kfx_vk_target_acquire(struct wlr_renderer *wlr_renderer,
 
 	VkMemoryRequirements mem_reqs;
 	vkGetImageMemoryRequirements(dev, target->image, &mem_reqs);
+	target->alloc_size = mem_reqs.size;
 
 	int mem_type = vulkan_find_mem_type(renderer->dev,
 		VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem_reqs.memoryTypeBits);
@@ -874,11 +1135,37 @@ error:
 }
 
 void kfx_vk_target_release(struct wlr_kfx_target *target) {
-	if (target == NULL) {
+	if (target == NULL || !target->in_use) {
 		return;
 	}
+	struct wlr_vk_renderer *renderer = target->renderer;
+	struct kfx_vk_state *kfx = renderer->kfx;
 	target->in_use = false;
 	target->last_released_ms = kfx_now_ms();
+	if (kfx != NULL) {
+		if (!target->counted_idle) {
+			target->counted_idle = true;
+			kfx->idle_target_count++;
+			kfx->idle_target_bytes += target->alloc_size;
+		}
+		wl_list_remove(&target->link);
+		wl_list_insert(&kfx->targets, &target->link);
+		kfx_evict_over_cap(renderer, kfx);
+	}
+}
+
+bool kfx_vk_renderer_evict_idle_targets(struct wlr_renderer *wlr_renderer) {
+	if (wlr_renderer == NULL) {
+		return false;
+	}
+	struct wlr_vk_renderer *renderer = vulkan_get_renderer(wlr_renderer);
+	struct kfx_vk_state *kfx = renderer->kfx;
+	if (kfx == NULL) {
+		return false;
+	}
+	kfx_evict_idle_targets(renderer, kfx, kfx_now_ms());
+	kfx_evict_over_cap(renderer, kfx);
+	return kfx->idle_target_count > 0;
 }
 
 void kfx_vk_target_get_size(struct wlr_kfx_target *target,
@@ -913,6 +1200,7 @@ struct wlr_render_pass *kfx_vk_target_begin_pass(struct wlr_kfx_target *target) 
 	struct wlr_vk_command_buffer *cb = vulkan_acquire_command_buffer(renderer);
 	if (cb == NULL) {
 		wl_array_release(&pass->kfx_sampled_targets);
+		wl_array_release(&pass->kfx_multi_ds);
 		rect_union_finish(&pass->updated_region);
 		free(pass);
 		return NULL;
@@ -926,6 +1214,7 @@ struct wlr_render_pass *kfx_vk_target_begin_pass(struct wlr_kfx_target *target) 
 		wlr_vk_error("vkBeginCommandBuffer", res);
 		vulkan_reset_command_buffer(cb);
 		wl_array_release(&pass->kfx_sampled_targets);
+		wl_array_release(&pass->kfx_multi_ds);
 		rect_union_finish(&pass->updated_region);
 		free(pass);
 		return NULL;
@@ -1116,42 +1405,15 @@ void kfx_vk_render_pass_add_draw(struct wlr_render_pass *wlr_pass,
 	if (shader->layout.n_inputs == 1) {
 		sampler_ds = options->inputs[0]->ds_single;
 	} else if (shader->layout.n_inputs > 1) {
-		struct kfx_vk_temp_ds *temp = calloc(1, sizeof(*temp));
-		if (temp == NULL) {
+		struct kfx_vk_multi_ds_entry *cached_ds = NULL;
+		if (!kfx_multi_ds_acquire(pass->renderer, pass->renderer->kfx,
+				shader->layout.n_inputs, options->inputs,
+				&pass->kfx_temp_ds, &cached_ds, &sampler_ds) ||
+				!kfx_multi_ds_record(&pass->kfx_multi_ds, cached_ds)) {
 			pixman_region32_fini(&clip);
 			pass->failed = true;
 			return;
 		}
-		temp->pool = vulkan_alloc_texture_ds(pass->renderer,
-			pass->renderer->kfx->sampler_ds_layouts[shader->layout.n_inputs],
-			&temp->ds);
-		if (temp->pool == NULL) {
-			free(temp);
-			pixman_region32_fini(&clip);
-			pass->failed = true;
-			return;
-		}
-		VkDescriptorImageInfo img_infos[WLR_KFX_MAX_INPUTS];
-		VkWriteDescriptorSet writes[WLR_KFX_MAX_INPUTS];
-		for (size_t i = 0; i < shader->layout.n_inputs; i++) {
-			img_infos[i] = (VkDescriptorImageInfo){
-				.sampler = VK_NULL_HANDLE,
-				.imageView = options->inputs[i]->image_view,
-				.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-			};
-			writes[i] = (VkWriteDescriptorSet){
-				.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-				.dstSet = temp->ds,
-				.dstBinding = (uint32_t)i,
-				.descriptorCount = 1,
-				.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-				.pImageInfo = &img_infos[i],
-			};
-		}
-		vkUpdateDescriptorSets(pass->renderer->dev->dev,
-			(uint32_t)shader->layout.n_inputs, writes, 0, NULL);
-		wl_list_insert(&pass->kfx_temp_ds, &temp->link);
-		sampler_ds = temp->ds;
 	}
 
 	struct kfx_vk_ubo_slab *slab = NULL;
@@ -1286,6 +1548,10 @@ bool kfx_vk_renderer_run_target_chain(struct wlr_renderer *wlr_renderer,
 		return false;
 	}
 
+	struct wl_array chain_multi_ds;
+	wl_array_init(&chain_multi_ds);
+	struct kfx_vk_multi_ds_entry **chain_ds;
+
 	for (size_t s = 0; s < n_steps; s++) {
 		struct wlr_kfx_target *dst = steps[s].dst;
 		const struct wlr_kfx_draw_options *opt = &steps[s].draw;
@@ -1341,39 +1607,14 @@ bool kfx_vk_renderer_run_target_chain(struct wlr_renderer *wlr_renderer,
 		if (shader->layout.n_inputs == 1) {
 			sampler_ds = opt->inputs[0]->ds_single;
 		} else if (shader->layout.n_inputs > 1) {
-			struct kfx_vk_temp_ds *temp = calloc(1, sizeof(*temp));
-			if (temp == NULL) {
+			struct kfx_vk_multi_ds_entry *cached_ds = NULL;
+			if (!kfx_multi_ds_acquire(renderer, kfx,
+					shader->layout.n_inputs, opt->inputs,
+					&cb->kfx_temp_ds, &cached_ds, &sampler_ds) ||
+					!kfx_multi_ds_record(&chain_multi_ds, cached_ds)) {
 				vkCmdEndRenderPass(cb->vk);
 				goto error_cb;
 			}
-			temp->pool = vulkan_alloc_texture_ds(renderer,
-				kfx->sampler_ds_layouts[shader->layout.n_inputs], &temp->ds);
-			if (temp->pool == NULL) {
-				free(temp);
-				vkCmdEndRenderPass(cb->vk);
-				goto error_cb;
-			}
-			VkDescriptorImageInfo img_infos[WLR_KFX_MAX_INPUTS];
-			VkWriteDescriptorSet writes[WLR_KFX_MAX_INPUTS];
-			for (size_t i = 0; i < shader->layout.n_inputs; i++) {
-				img_infos[i] = (VkDescriptorImageInfo){
-					.sampler = VK_NULL_HANDLE,
-					.imageView = opt->inputs[i]->image_view,
-					.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-				};
-				writes[i] = (VkWriteDescriptorSet){
-					.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-					.dstSet = temp->ds,
-					.dstBinding = (uint32_t)i,
-					.descriptorCount = 1,
-					.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-					.pImageInfo = &img_infos[i],
-				};
-			}
-			vkUpdateDescriptorSets(renderer->dev->dev,
-				(uint32_t)shader->layout.n_inputs, writes, 0, NULL);
-			wl_list_insert(&cb->kfx_temp_ds, &temp->link);
-			sampler_ds = temp->ds;
 		}
 
 		struct kfx_vk_ubo_slab *slab = NULL;
@@ -1498,12 +1739,29 @@ bool kfx_vk_renderer_run_target_chain(struct wlr_renderer *wlr_renderer,
 		}
 	}
 
-	if (!wl_list_empty(&kfx->targets)) {
+	wl_array_for_each(chain_ds, &chain_multi_ds) {
+		if ((*chain_ds)->in_flight_passes > 0) {
+			(*chain_ds)->in_flight_passes--;
+		}
+		if (render_timeline_point > (*chain_ds)->last_used_timeline_point) {
+			(*chain_ds)->last_used_timeline_point = render_timeline_point;
+		}
+	}
+	wl_array_release(&chain_multi_ds);
+
+	if (kfx->idle_target_count > 0) {
 		kfx_evict_idle_targets(renderer, kfx, kfx_now_ms());
+		kfx_evict_over_cap(renderer, kfx);
 	}
 	return true;
 
 error_cb:
+	wl_array_for_each(chain_ds, &chain_multi_ds) {
+		if ((*chain_ds)->in_flight_passes > 0) {
+			(*chain_ds)->in_flight_passes--;
+		}
+	}
+	wl_array_release(&chain_multi_ds);
 	kfx_vk_cb_release(cb, renderer);
 	vulkan_reset_command_buffer(cb);
 	return false;
@@ -1520,6 +1778,18 @@ void kfx_vk_pass_submit(struct wlr_vk_render_pass *pass, uint64_t render_timelin
 	wl_array_release(&pass->kfx_sampled_targets);
 	wl_array_init(&pass->kfx_sampled_targets);
 
+	struct kfx_vk_multi_ds_entry **multi_ds;
+	wl_array_for_each(multi_ds, &pass->kfx_multi_ds) {
+		if ((*multi_ds)->in_flight_passes > 0) {
+			(*multi_ds)->in_flight_passes--;
+		}
+		if (render_timeline_point > (*multi_ds)->last_used_timeline_point) {
+			(*multi_ds)->last_used_timeline_point = render_timeline_point;
+		}
+	}
+	wl_array_release(&pass->kfx_multi_ds);
+	wl_array_init(&pass->kfx_multi_ds);
+
 	if (!wl_list_empty(&pass->kfx_ubo_slabs)) {
 		wl_list_insert_list(&pass->command_buffer->kfx_ubo_slabs, &pass->kfx_ubo_slabs);
 		wl_list_init(&pass->kfx_ubo_slabs);
@@ -1528,13 +1798,21 @@ void kfx_vk_pass_submit(struct wlr_vk_render_pass *pass, uint64_t render_timelin
 		wl_list_insert_list(&pass->command_buffer->kfx_temp_ds, &pass->kfx_temp_ds);
 		wl_list_init(&pass->kfx_temp_ds);
 	}
-	if (pass->renderer->kfx != NULL && !wl_list_empty(&pass->renderer->kfx->targets)) {
+	if (pass->renderer->kfx != NULL && pass->renderer->kfx->idle_target_count > 0) {
 		kfx_evict_idle_targets(pass->renderer, pass->renderer->kfx, kfx_now_ms());
+		kfx_evict_over_cap(pass->renderer, pass->renderer->kfx);
 	}
 }
 
 void kfx_vk_pass_cleanup(struct wlr_vk_render_pass *pass) {
 	wl_array_release(&pass->kfx_sampled_targets);
+	struct kfx_vk_multi_ds_entry **multi_ds;
+	wl_array_for_each(multi_ds, &pass->kfx_multi_ds) {
+		if ((*multi_ds)->in_flight_passes > 0) {
+			(*multi_ds)->in_flight_passes--;
+		}
+	}
+	wl_array_release(&pass->kfx_multi_ds);
 	if (pass->renderer->kfx == NULL) {
 		return;
 	}
@@ -1582,6 +1860,11 @@ void kfx_vk_renderer_finish(struct wlr_vk_renderer *renderer) {
 	struct wlr_kfx_target *target, *target_tmp;
 	wl_list_for_each_safe(target, target_tmp, &kfx->targets, link) {
 		kfx_target_destroy(target);
+	}
+
+	struct kfx_vk_multi_ds_entry *ds_entry, *ds_entry_tmp;
+	wl_list_for_each_safe(ds_entry, ds_entry_tmp, &kfx->multi_ds_cache, link) {
+		kfx_multi_ds_entry_destroy(renderer, kfx, ds_entry);
 	}
 
 	struct wlr_kfx_shader *shader, *shader_tmp;
