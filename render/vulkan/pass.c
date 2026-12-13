@@ -31,6 +31,7 @@ void vulkan_render_pass_init(struct wlr_vk_render_pass *pass,
 	wl_list_init(&pass->kfx_ubo_slabs);
 	wl_list_init(&pass->kfx_temp_ds);
 	wl_array_init(&pass->kfx_sampled_targets);
+	wl_array_init(&pass->kfx_multi_ds);
 	pass->renderer = renderer;
 	rect_union_init(&pass->updated_region);
 }
@@ -1375,6 +1376,7 @@ struct wlr_vk_render_pass *vulkan_begin_render_pass_with_flags(struct wlr_vk_ren
 	wl_list_init(&pass->kfx_ubo_slabs);
 	wl_list_init(&pass->kfx_temp_ds);
 	wl_array_init(&pass->kfx_sampled_targets);
+	wl_array_init(&pass->kfx_multi_ds);
 	pass->renderer = renderer;
 	pass->two_pass = using_two_pass_pathway;
 	if (options != NULL && options->color_transform != NULL) {

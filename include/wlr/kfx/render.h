@@ -63,6 +63,7 @@ void wlr_kfx_target_release(struct wlr_kfx_target *target);
 void wlr_kfx_target_get_size(struct wlr_kfx_target *target,
 	int *width, int *height);
 struct wlr_render_pass *wlr_kfx_target_begin_pass(struct wlr_kfx_target *target);
+bool wlr_kfx_renderer_evict_idle_targets(struct wlr_renderer *renderer);
 
 struct wlr_kfx_target_draw_step {
 	struct wlr_kfx_target *dst;

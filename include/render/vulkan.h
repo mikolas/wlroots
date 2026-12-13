@@ -460,6 +460,7 @@ struct wlr_vk_render_pass {
 	struct wl_list kfx_ubo_slabs; // struct kfx_vk_ubo_slab.link
 	struct wl_list kfx_temp_ds;   // struct kfx_vk_temp_ds.link
 	struct wl_array kfx_sampled_targets; // struct wlr_kfx_target *
+	struct wl_array kfx_multi_ds;        // struct kfx_vk_multi_ds_entry *
 };
 
 struct wlr_vk_render_format_setup *vulkan_find_or_create_render_setup(
