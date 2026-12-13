@@ -54,6 +54,7 @@ struct kfx_vk_multi_ds_entry {
 	VkDescriptorSet ds;
 	uint32_t in_flight_passes;
 	uint64_t last_used_timeline_point;
+	bool invalidated;
 };
 
 struct wlr_kfx_target {
@@ -683,6 +684,34 @@ static void kfx_multi_ds_entry_destroy(struct wlr_vk_renderer *renderer,
 	free(entry);
 }
 
+static void kfx_multi_ds_release_pass_ref(struct wlr_vk_renderer *renderer,
+		struct wl_list *cb_temp_ds, struct kfx_vk_multi_ds_entry *entry,
+		uint64_t render_timeline_point) {
+	if (entry == NULL) {
+		return;
+	}
+	if (entry->in_flight_passes > 0) {
+		entry->in_flight_passes--;
+	}
+	if (render_timeline_point > entry->last_used_timeline_point) {
+		entry->last_used_timeline_point = render_timeline_point;
+	}
+	if (!entry->invalidated || entry->in_flight_passes > 0) {
+		return;
+	}
+	if (entry->pool != NULL) {
+		struct kfx_vk_temp_ds *temp = cb_temp_ds != NULL ? calloc(1, sizeof(*temp)) : NULL;
+		if (temp != NULL) {
+			temp->pool = entry->pool;
+			temp->ds = entry->ds;
+			wl_list_insert(cb_temp_ds, &temp->link);
+		} else {
+			vulkan_free_ds(renderer, entry->pool, entry->ds);
+		}
+	}
+	free(entry);
+}
+
 static void kfx_multi_ds_invalidate_view(struct wlr_vk_renderer *renderer,
 		struct kfx_vk_state *kfx, VkImageView image_view) {
 	if (kfx == NULL || image_view == VK_NULL_HANDLE) {
@@ -698,7 +727,16 @@ static void kfx_multi_ds_invalidate_view(struct wlr_vk_renderer *renderer,
 			}
 		}
 		if (matches) {
-			kfx_multi_ds_entry_destroy(renderer, kfx, entry);
+			if (entry->in_flight_passes > 0) {
+				wl_list_remove(&entry->link);
+				wl_list_init(&entry->link);
+				if (kfx->multi_ds_cache_count > 0) {
+					kfx->multi_ds_cache_count--;
+				}
+				entry->invalidated = true;
+			} else {
+				kfx_multi_ds_entry_destroy(renderer, kfx, entry);
+			}
 		}
 	}
 }
@@ -1740,12 +1778,8 @@ bool kfx_vk_renderer_run_target_chain(struct wlr_renderer *wlr_renderer,
 	}
 
 	wl_array_for_each(chain_ds, &chain_multi_ds) {
-		if ((*chain_ds)->in_flight_passes > 0) {
-			(*chain_ds)->in_flight_passes--;
-		}
-		if (render_timeline_point > (*chain_ds)->last_used_timeline_point) {
-			(*chain_ds)->last_used_timeline_point = render_timeline_point;
-		}
+		kfx_multi_ds_release_pass_ref(renderer, &cb->kfx_temp_ds, *chain_ds,
+			render_timeline_point);
 	}
 	wl_array_release(&chain_multi_ds);
 
@@ -1757,9 +1791,7 @@ bool kfx_vk_renderer_run_target_chain(struct wlr_renderer *wlr_renderer,
 
 error_cb:
 	wl_array_for_each(chain_ds, &chain_multi_ds) {
-		if ((*chain_ds)->in_flight_passes > 0) {
-			(*chain_ds)->in_flight_passes--;
-		}
+		kfx_multi_ds_release_pass_ref(renderer, NULL, *chain_ds, 0);
 	}
 	wl_array_release(&chain_multi_ds);
 	kfx_vk_cb_release(cb, renderer);
@@ -1780,12 +1812,8 @@ void kfx_vk_pass_submit(struct wlr_vk_render_pass *pass, uint64_t render_timelin
 
 	struct kfx_vk_multi_ds_entry **multi_ds;
 	wl_array_for_each(multi_ds, &pass->kfx_multi_ds) {
-		if ((*multi_ds)->in_flight_passes > 0) {
-			(*multi_ds)->in_flight_passes--;
-		}
-		if (render_timeline_point > (*multi_ds)->last_used_timeline_point) {
-			(*multi_ds)->last_used_timeline_point = render_timeline_point;
-		}
+		kfx_multi_ds_release_pass_ref(pass->renderer,
+			&pass->command_buffer->kfx_temp_ds, *multi_ds, render_timeline_point);
 	}
 	wl_array_release(&pass->kfx_multi_ds);
 	wl_array_init(&pass->kfx_multi_ds);
@@ -1808,9 +1836,7 @@ void kfx_vk_pass_cleanup(struct wlr_vk_render_pass *pass) {
 	wl_array_release(&pass->kfx_sampled_targets);
 	struct kfx_vk_multi_ds_entry **multi_ds;
 	wl_array_for_each(multi_ds, &pass->kfx_multi_ds) {
-		if ((*multi_ds)->in_flight_passes > 0) {
-			(*multi_ds)->in_flight_passes--;
-		}
+		kfx_multi_ds_release_pass_ref(pass->renderer, NULL, *multi_ds, 0);
 	}
 	wl_array_release(&pass->kfx_multi_ds);
 	if (pass->renderer->kfx == NULL) {
