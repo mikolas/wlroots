@@ -353,16 +353,27 @@ static void seat_handle_drag_source_destroy(struct wl_listener *listener,
 }
 
 void xwm_seat_handle_start_drag(struct wlr_xwm *xwm, struct wlr_drag *drag) {
+	if (xwm->drag != NULL) {
+		wl_list_remove(&xwm->seat_drag_focus.link);
+		wl_list_remove(&xwm->seat_drag_motion.link);
+		wl_list_remove(&xwm->seat_drag_drop.link);
+		wl_list_remove(&xwm->seat_drag_destroy.link);
+	}
+
+	wl_list_remove(&xwm->seat_drag_source_destroy.link);
+	wl_list_init(&xwm->seat_drag_source_destroy.link);
 	wl_list_remove(&xwm->drag_focus_destroy.link);
 	wl_list_init(&xwm->drag_focus_destroy.link);
 	wl_list_remove(&xwm->drop_focus_destroy.link);
 	wl_list_init(&xwm->drop_focus_destroy.link);
 
-	xwm->drag = drag;
+	xwm->drag = NULL;
 	xwm->drag_focus = NULL;
 	xwm->drop_focus = NULL;
 
-	if (drag != NULL) {
+	if (drag != NULL && drag->source != NULL) {
+		xwm->drag = drag;
+
 		wl_signal_add(&drag->events.focus, &xwm->seat_drag_focus);
 		xwm->seat_drag_focus.notify = seat_handle_drag_focus;
 		wl_signal_add(&drag->events.motion, &xwm->seat_drag_motion);
