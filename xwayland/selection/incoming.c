@@ -147,11 +147,16 @@ static void xwm_write_selection_property_to_wl_client(
 		// Wrote out part of the property to the Wayland client, but the client was
 		// unable to accept all of it. Schedule an event to asynchronously complete
 		// the transfer.
+		assert(transfer->event_source == NULL);
 		struct wl_event_loop *loop =
 			wl_display_get_event_loop(transfer->selection->xwm->xwayland->wl_display);
 		transfer->event_source = wl_event_loop_add_fd(loop,
 			transfer->wl_client_fd, WL_EVENT_WRITABLE,
 			write_selection_property_to_wl_client, transfer);
+		if (transfer->event_source == NULL) {
+			wlr_log(WLR_ERROR, "wl_event_loop_add_fd failed");
+			xwm_selection_transfer_destroy(transfer);
+		}
 	}
 }
 
@@ -177,6 +182,13 @@ void xwm_get_incr_chunk(struct wlr_xwm_selection_transfer *transfer) {
 
 static void xwm_selection_transfer_get_data(
 		struct wlr_xwm_selection_transfer *transfer) {
+	if (transfer->property_reply != NULL ||
+			transfer->event_source != NULL ||
+			transfer->incr) {
+		wlr_log(WLR_ERROR, "X11 client sent duplicate selection notify");
+		return;
+	}
+
 	struct wlr_xwm *xwm = transfer->selection->xwm;
 
 	if (!xwm_selection_transfer_get_incoming_selection_property(transfer, true)) {
