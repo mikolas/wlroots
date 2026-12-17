@@ -75,7 +75,7 @@ static bool check_socket_dir(void) {
 		wlr_log_errno(WLR_ERROR, "Failed to stat %s", socket_dir);
 		return false;
 	}
-	if (!(buf.st_mode & S_IFDIR)) {
+	if (!S_ISDIR(buf.st_mode)) {
 		wlr_log(WLR_ERROR, "%s is not a directory", socket_dir);
 		return false;
 	}
@@ -169,7 +169,13 @@ int open_display_sockets(int socks[2]) {
 			break;
 		}
 
-		if ((lock_fd = open(lock_name, O_RDONLY | O_CLOEXEC)) < 0) {
+		if ((lock_fd = open(lock_name, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)) < 0) {
+			continue;
+		}
+
+		struct stat st;
+		if (fstat(lock_fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+			close(lock_fd);
 			continue;
 		}
 
