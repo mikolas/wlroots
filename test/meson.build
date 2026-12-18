@@ -40,3 +40,17 @@ test(
 	'xcursor',
 	executable('test-xcursor', 'test_xcursor.c', dependencies: wlroots),
 )
+
+wayland_client_test_dep = dependency('wayland-client')
+test(
+	'transient_seat',
+	executable(
+		'test-transient-seat',
+		[
+			'test_transient_seat.c',
+			protocols_code['ext-transient-seat-v1'],
+			protocols_client_header['ext-transient-seat-v1'],
+		],
+		dependencies: [wlroots, wayland_client_test_dep],
+	),
+)
