@@ -107,12 +107,20 @@ static const char *const atom_map[ATOM_LAST] = {
 };
 
 #define STARTUP_INFO_REMOVE_PREFIX "remove: ID="
+#define STARTUP_INFO_MAX_LEN 4096
+#define STARTUP_INFO_MAX_PENDING 64
 struct pending_startup_id {
 	char *msg;
 	size_t len;
 	xcb_window_t window;
 	struct wl_list link;
 };
+
+static void pending_startup_id_destroy(struct pending_startup_id *pending) {
+	wl_list_remove(&pending->link);
+	free(pending->msg);
+	free(pending);
+}
 
 static const struct wlr_addon_interface surface_addon_impl;
 
@@ -1254,6 +1262,13 @@ static void xwm_handle_create_notify(struct wlr_xwm *xwm,
 
 static void xwm_handle_destroy_notify(struct wlr_xwm *xwm,
 		xcb_destroy_notify_event_t *ev) {
+	struct pending_startup_id *pending, *tmp;
+	wl_list_for_each_safe(pending, tmp, &xwm->pending_startup_ids, link) {
+		if (pending->window == ev->window) {
+			pending_startup_id_destroy(pending);
+		}
+	}
+
 	struct wlr_xwayland_surface *xsurface = lookup_surface(xwm, ev->window);
 	if (xsurface == NULL) {
 		return;
@@ -1805,14 +1820,15 @@ static void xwm_handle_net_close_window_message(struct wlr_xwm *xwm,
 	wl_signal_emit_mutable(&surface->events.request_close, NULL);
 }
 
-static void pending_startup_id_destroy(struct pending_startup_id *pending) {
-	wl_list_remove(&pending->link);
-	free(pending->msg);
-	free(pending);
-}
-
 static void xwm_handle_net_startup_info_message(struct wlr_xwm *xwm,
 		xcb_client_message_event_t *ev) {
+	if (ev->format != 8) {
+		wlr_log(WLR_DEBUG, "Ignoring startup info message with invalid format %u",
+			ev->format);
+		return;
+	}
+
+	bool is_begin = ev->type == xwm->atoms[NET_STARTUP_INFO_BEGIN];
 	struct pending_startup_id *pending, *curr = NULL;
 	wl_list_for_each(pending, &xwm->pending_startup_ids, link) {
 		if (pending->window == ev->window) {
@@ -1821,9 +1837,23 @@ static void xwm_handle_net_startup_info_message(struct wlr_xwm *xwm,
 		}
 	}
 
+	if (is_begin) {
+		if (curr != NULL) {
+			pending_startup_id_destroy(curr);
+			curr = NULL;
+		}
+	} else if (curr == NULL) {
+		return;
+	}
+
 	char *start;
-	size_t buf_len = sizeof(ev->data);
-	if (curr) {
+	size_t buf_len = sizeof(ev->data.data8);
+	if (curr != NULL) {
+		if (curr->len > STARTUP_INFO_MAX_LEN - buf_len) {
+			wlr_log(WLR_ERROR, "Startup info message exceeds maximum length");
+			pending_startup_id_destroy(curr);
+			return;
+		}
 		char *msg = realloc(curr->msg, curr->len + buf_len);
 		if (!msg) {
 			pending_startup_id_destroy(curr);
@@ -1833,9 +1863,15 @@ static void xwm_handle_net_startup_info_message(struct wlr_xwm *xwm,
 		start = curr->msg + curr->len;
 		curr->len += buf_len;
 	} else {
+		while (wl_list_length(&xwm->pending_startup_ids) >= STARTUP_INFO_MAX_PENDING) {
+			struct pending_startup_id *oldest =
+				wl_container_of(xwm->pending_startup_ids.prev, oldest, link);
+			pending_startup_id_destroy(oldest);
+		}
 		curr = calloc(1, sizeof(*curr));
-		if (!curr)
+		if (!curr) {
 			return;
+		}
 		curr->window = ev->window;
 		curr->msg = malloc(buf_len);
 		if (!curr->msg) {
@@ -1869,6 +1905,9 @@ static void xwm_handle_net_startup_info_message(struct wlr_xwm *xwm,
 		struct wlr_xwayland_remove_startup_info_event data = { id, ev->window };
 		wlr_log(WLR_DEBUG, "Got startup id: %s", id);
 		wl_signal_emit_mutable(&xwm->xwayland->events.remove_startup_info, &data);
+		pending_startup_id_destroy(curr);
+	} else if (curr->len > STARTUP_INFO_MAX_LEN - buf_len) {
+		wlr_log(WLR_ERROR, "Startup info message exceeds maximum length");
 		pending_startup_id_destroy(curr);
 	}
 }
