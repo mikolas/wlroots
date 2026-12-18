@@ -373,8 +373,101 @@ static void transform_output_box(struct wlr_box *box, const struct render_data *
 	wlr_box_transform(box, box, transform, data->trans_width, data->trans_height);
 }
 
-void scene_output_damage(struct wlr_scene_output *scene_output,
-		const pixman_region32_t *damage) {
+#define KFX_MAX_TRACKED_DAMAGE_NODES 256
+
+struct kfx_node_damage {
+	struct wl_list link; // wlr_scene_output.kfx_node_damages
+	struct wlr_scene_output *scene_output;
+	struct wlr_scene_node *node;
+	struct wl_listener node_destroy;
+	pixman_region32_t damage;
+	bool query_hit;
+};
+
+static void kfx_node_damage_destroy(struct kfx_node_damage *nd) {
+	wl_list_remove(&nd->node_destroy.link);
+	wl_list_remove(&nd->link);
+	pixman_region32_fini(&nd->damage);
+	if (nd->scene_output->kfx_node_damages_count > 0) {
+		nd->scene_output->kfx_node_damages_count--;
+	}
+	free(nd);
+}
+
+static void kfx_node_damage_handle_node_destroy(struct wl_listener *listener, void *data) {
+	struct kfx_node_damage *nd = wl_container_of(listener, nd, node_destroy);
+	struct wlr_scene_output *scene_output = nd->scene_output;
+	if (!pixman_region32_empty(&nd->damage)) {
+		pixman_region32_union(&scene_output->kfx_unattributed_damage,
+			&scene_output->kfx_unattributed_damage, &nd->damage);
+	}
+	kfx_node_damage_destroy(nd);
+}
+
+static void kfx_scene_output_promote_node_damage(struct wlr_scene_output *scene_output,
+		struct wlr_scene_node *node) {
+	struct kfx_node_damage *nd;
+	wl_list_for_each(nd, &scene_output->kfx_node_damages, link) {
+		if (nd->node == node) {
+			if (!pixman_region32_empty(&nd->damage)) {
+				pixman_region32_union(&scene_output->kfx_unattributed_damage,
+					&scene_output->kfx_unattributed_damage, &nd->damage);
+			}
+			kfx_node_damage_destroy(nd);
+			return;
+		}
+	}
+}
+
+static void kfx_outputs_promote_node_damage(struct wl_list *outputs,
+		struct wlr_scene_node *node) {
+	struct wlr_scene_output *scene_output;
+	wl_list_for_each(scene_output, outputs, link) {
+		kfx_scene_output_promote_node_damage(scene_output, node);
+	}
+}
+
+static void kfx_scene_output_record_damage(struct wlr_scene_output *scene_output,
+		struct wlr_scene_node *node, const pixman_region32_t *clipped) {
+	if (node == NULL) {
+		pixman_region32_union(&scene_output->kfx_unattributed_damage,
+			&scene_output->kfx_unattributed_damage, clipped);
+		return;
+	}
+
+	struct kfx_node_damage *nd;
+	wl_list_for_each(nd, &scene_output->kfx_node_damages, link) {
+		if (nd->node == node) {
+			pixman_region32_union(&nd->damage, &nd->damage, clipped);
+			return;
+		}
+	}
+
+	if (scene_output->kfx_node_damages_count >= KFX_MAX_TRACKED_DAMAGE_NODES) {
+		pixman_region32_union(&scene_output->kfx_unattributed_damage,
+			&scene_output->kfx_unattributed_damage, clipped);
+		return;
+	}
+
+	nd = calloc(1, sizeof(*nd));
+	if (nd == NULL) {
+		pixman_region32_union(&scene_output->kfx_unattributed_damage,
+			&scene_output->kfx_unattributed_damage, clipped);
+		return;
+	}
+
+	nd->scene_output = scene_output;
+	nd->node = node;
+	pixman_region32_init(&nd->damage);
+	pixman_region32_copy(&nd->damage, clipped);
+	nd->node_destroy.notify = kfx_node_damage_handle_node_destroy;
+	wl_signal_add(&node->events.destroy, &nd->node_destroy);
+	wl_list_insert(&scene_output->kfx_node_damages, &nd->link);
+	scene_output->kfx_node_damages_count++;
+}
+
+static void scene_output_damage_node(struct wlr_scene_output *scene_output,
+		struct wlr_scene_node *node, const pixman_region32_t *damage) {
 	struct wlr_output *output = scene_output->output;
 
 	pixman_region32_t clipped;
@@ -387,9 +480,15 @@ void scene_output_damage(struct wlr_scene_output *scene_output,
 
 		pixman_region32_union(&scene_output->pending_commit_damage,
 			&scene_output->pending_commit_damage, &clipped);
+		kfx_scene_output_record_damage(scene_output, node, &clipped);
 	}
 
 	pixman_region32_fini(&clipped);
+}
+
+void scene_output_damage(struct wlr_scene_output *scene_output,
+		const pixman_region32_t *damage) {
+	scene_output_damage_node(scene_output, NULL, damage);
 }
 
 static void scene_output_damage_whole(struct wlr_scene_output *scene_output) {
@@ -401,7 +500,8 @@ static void scene_output_damage_whole(struct wlr_scene_output *scene_output) {
 	pixman_region32_fini(&damage);
 }
 
-static void scene_damage_outputs(struct wlr_scene *scene, const pixman_region32_t *damage) {
+static void scene_damage_outputs(struct wlr_scene *scene,
+		struct wlr_scene_node *node, const pixman_region32_t *damage) {
 	if (pixman_region32_empty(damage)) {
 		return;
 	}
@@ -415,7 +515,7 @@ static void scene_damage_outputs(struct wlr_scene *scene, const pixman_region32_
 			-scene_output->x, -scene_output->y);
 		scale_region(&output_damage, scene_output->output->scale, true);
 		output_to_buffer_coords(&output_damage, scene_output->output);
-		scene_output_damage(scene_output, &output_damage);
+		scene_output_damage_node(scene_output, node, &output_damage);
 		pixman_region32_fini(&output_damage);
 	}
 }
@@ -683,6 +783,8 @@ static void scene_update_region(struct wlr_scene *scene,
 
 static void scene_node_cleanup_when_disabled(struct wlr_scene_node *node,
 		bool xwayland_restack, struct wl_list *outputs) {
+	kfx_outputs_promote_node_damage(outputs, node);
+
 	if (node->type == WLR_SCENE_NODE_TREE) {
 		struct wlr_scene_tree *scene_tree = wlr_scene_tree_from_node(node);
 		struct wlr_scene_node *child;
@@ -726,8 +828,8 @@ static void scene_node_cleanup_when_disabled(struct wlr_scene_node *node,
  * when disabling the node. Note that reparenting the node could lead to the node
  * being reparented to a disabled super tree.
  */
-static void scene_node_update(struct wlr_scene_node *node,
-		pixman_region32_t *damage) {
+static void scene_node_update_attributed(struct wlr_scene_node *node,
+		pixman_region32_t *damage, bool attribute_node) {
 	struct wlr_scene *scene = scene_node_get_root(node);
 
 	int x, y;
@@ -738,7 +840,7 @@ static void scene_node_update(struct wlr_scene_node *node,
 			scene_node_cleanup_when_disabled(node, scene->restack_xwayland_surfaces, &scene->outputs);
 
 			scene_update_region(scene, damage);
-			scene_damage_outputs(scene, damage);
+			scene_damage_outputs(scene, NULL, damage);
 			pixman_region32_fini(damage);
 		}
 
@@ -761,8 +863,16 @@ static void scene_node_update(struct wlr_scene_node *node,
 	pixman_region32_fini(&update_region);
 
 	scene_node_visibility(node, damage);
-	scene_damage_outputs(scene, damage);
+	if (!attribute_node) {
+		kfx_outputs_promote_node_damage(&scene->outputs, node);
+	}
+	scene_damage_outputs(scene, attribute_node ? node : NULL, damage);
 	pixman_region32_fini(damage);
+}
+
+static void scene_node_update(struct wlr_scene_node *node,
+		pixman_region32_t *damage) {
+	scene_node_update_attributed(node, damage, true);
 }
 
 struct wlr_scene_rect *wlr_scene_rect_create(struct wlr_scene_tree *parent,
@@ -1045,7 +1155,7 @@ void wlr_scene_buffer_set_buffer_with_options(struct wlr_scene_buffer *scene_buf
 			(int)round((lx - scene_output->x) * output_scale),
 			(int)round((ly - scene_output->y) * output_scale));
 		output_to_buffer_coords(&output_damage, scene_output->output);
-		scene_output_damage(scene_output, &output_damage);
+		scene_output_damage_node(scene_output, &scene_buffer->node, &output_damage);
 		pixman_region32_fini(&output_damage);
 	}
 
@@ -1278,7 +1388,7 @@ void wlr_scene_node_place_above(struct wlr_scene_node *node,
 
 	wl_list_remove(&node->link);
 	wl_list_insert(&sibling->link, &node->link);
-	scene_node_update(node, NULL);
+	scene_node_update_attributed(node, NULL, false);
 }
 
 void wlr_scene_node_place_below(struct wlr_scene_node *node,
@@ -1292,7 +1402,7 @@ void wlr_scene_node_place_below(struct wlr_scene_node *node,
 
 	wl_list_remove(&node->link);
 	wl_list_insert(sibling->link.prev, &node->link);
-	scene_node_update(node, NULL);
+	scene_node_update_attributed(node, NULL, false);
 }
 
 void wlr_scene_node_raise_to_top(struct wlr_scene_node *node) {
@@ -1337,7 +1447,7 @@ void wlr_scene_node_reparent(struct wlr_scene_node *node,
 	wl_list_remove(&node->link);
 	node->parent = new_parent;
 	wl_list_insert(new_parent->children.prev, &node->link);
-	scene_node_update(node, &visible);
+	scene_node_update_attributed(node, &visible, false);
 }
 
 bool wlr_scene_node_coords(struct wlr_scene_node *node,
@@ -1782,9 +1892,23 @@ static void scene_output_handle_commit(struct wl_listener *listener, void *data)
 		if (state->committed & WLR_OUTPUT_STATE_DAMAGE) {
 			pixman_region32_subtract(&scene_output->pending_commit_damage,
 				&scene_output->pending_commit_damage, &state->damage);
+			pixman_region32_subtract(&scene_output->kfx_unattributed_damage,
+				&scene_output->kfx_unattributed_damage, &state->damage);
+			struct kfx_node_damage *nd, *nd_tmp;
+			wl_list_for_each_safe(nd, nd_tmp, &scene_output->kfx_node_damages, link) {
+				pixman_region32_subtract(&nd->damage, &nd->damage, &state->damage);
+				if (pixman_region32_empty(&nd->damage)) {
+					kfx_node_damage_destroy(nd);
+				}
+			}
 		} else {
 			pixman_region32_fini(&scene_output->pending_commit_damage);
 			pixman_region32_init(&scene_output->pending_commit_damage);
+			pixman_region32_clear(&scene_output->kfx_unattributed_damage);
+			struct kfx_node_damage *nd, *nd_tmp;
+			wl_list_for_each_safe(nd, nd_tmp, &scene_output->kfx_node_damages, link) {
+				kfx_node_damage_destroy(nd);
+			}
 		}
 	}
 
@@ -1848,6 +1972,8 @@ struct wlr_scene_output *wlr_scene_output_create(struct wlr_scene *scene,
 
 	wlr_damage_ring_init(&scene_output->damage_ring);
 	pixman_region32_init(&scene_output->pending_commit_damage);
+	pixman_region32_init(&scene_output->kfx_unattributed_damage);
+	wl_list_init(&scene_output->kfx_node_damages);
 	wl_list_init(&scene_output->damage_highlight_regions);
 
 	int prev_output_index = -1;
@@ -1918,9 +2044,15 @@ void wlr_scene_output_destroy(struct wlr_scene_output *scene_output) {
 		highlight_region_destroy(damage);
 	}
 
+	struct kfx_node_damage *nd, *nd_tmp;
+	wl_list_for_each_safe(nd, nd_tmp, &scene_output->kfx_node_damages, link) {
+		kfx_node_damage_destroy(nd);
+	}
+
 	wlr_addon_finish(&scene_output->addon);
 	wlr_damage_ring_finish(&scene_output->damage_ring);
 	pixman_region32_fini(&scene_output->pending_commit_damage);
+	pixman_region32_fini(&scene_output->kfx_unattributed_damage);
 	wl_list_remove(&scene_output->link);
 	wl_list_remove(&scene_output->output_commit.link);
 	wl_list_remove(&scene_output->output_damage.link);
@@ -2952,13 +3084,113 @@ bool wlr_kfx_scene_output_damage_intersects(struct wlr_scene_output *scene_outpu
 	return intersects;
 }
 
+static bool kfx_scene_has_marked_node_below(struct wlr_scene_node *node,
+		struct wlr_scene_node *stop_node, uint64_t gen, bool *stopped) {
+	if (*stopped) {
+		return false;
+	}
+	if (node == stop_node) {
+		*stopped = true;
+		return false;
+	}
+	if (!node->enabled) {
+		return false;
+	}
+	if (node->kfx_damage_query_gen == gen) {
+		return true;
+	}
+	if (node->type == WLR_SCENE_NODE_TREE) {
+		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
+		struct wlr_scene_node *child;
+		wl_list_for_each(child, &tree->children, link) {
+			if (kfx_scene_has_marked_node_below(child, stop_node, gen, stopped)) {
+				return true;
+			}
+			if (*stopped) {
+				return false;
+			}
+		}
+	}
+	return false;
+}
+
+bool wlr_kfx_scene_output_damage_intersects_below(struct wlr_scene_output *scene_output,
+		struct wlr_scene_node *boundary, const struct wlr_box *box) {
+	if (scene_output == NULL || scene_output->scene == NULL ||
+			scene_output->output == NULL || boundary == NULL ||
+			box == NULL || wlr_box_empty(box)) {
+		return false;
+	}
+	if (pixman_region32_empty(&scene_output->kfx_unattributed_damage) &&
+			wl_list_empty(&scene_output->kfx_node_damages)) {
+		return false;
+	}
+
+	pixman_region32_t reg;
+	kfx_logical_box_to_output_buffer_region(scene_output, box, &reg);
+
+	if (!pixman_region32_empty(&scene_output->kfx_unattributed_damage)) {
+		pixman_region32_t inter;
+		pixman_region32_init(&inter);
+		pixman_region32_intersect(&inter, &reg, &scene_output->kfx_unattributed_damage);
+		bool hit = !pixman_region32_empty(&inter);
+		pixman_region32_fini(&inter);
+		if (hit) {
+			pixman_region32_fini(&reg);
+			return true;
+		}
+	}
+
+	if (wl_list_empty(&scene_output->kfx_node_damages)) {
+		pixman_region32_fini(&reg);
+		return false;
+	}
+
+	size_t hit_count = 0;
+	struct kfx_node_damage *nd;
+	wl_list_for_each(nd, &scene_output->kfx_node_damages, link) {
+		pixman_region32_t inter;
+		pixman_region32_init(&inter);
+		pixman_region32_intersect(&inter, &reg, &nd->damage);
+		nd->query_hit = !pixman_region32_empty(&inter);
+		pixman_region32_fini(&inter);
+		if (nd->query_hit) {
+			hit_count++;
+		}
+	}
+	pixman_region32_fini(&reg);
+
+	if (hit_count == 0) {
+		return false;
+	}
+
+	uint64_t gen = ++scene_output->scene->kfx_damage_query_gen;
+	if (gen == 0) {
+		gen = ++scene_output->scene->kfx_damage_query_gen;
+	}
+	wl_list_for_each(nd, &scene_output->kfx_node_damages, link) {
+		if (nd->query_hit) {
+			nd->node->kfx_damage_query_gen = gen;
+		}
+	}
+
+	bool stopped = false;
+	return kfx_scene_has_marked_node_below(&scene_output->scene->tree.node,
+		boundary, gen, &stopped);
+}
+
 void wlr_kfx_scene_output_damage_box(struct wlr_scene_output *scene_output,
 		const struct wlr_box *box) {
+	wlr_kfx_scene_output_damage_node_box(scene_output, NULL, box);
+}
+
+void wlr_kfx_scene_output_damage_node_box(struct wlr_scene_output *scene_output,
+		struct wlr_scene_node *node, const struct wlr_box *box) {
 	if (scene_output == NULL || box == NULL || wlr_box_empty(box)) {
 		return;
 	}
 	pixman_region32_t reg;
 	kfx_logical_box_to_output_buffer_region(scene_output, box, &reg);
-	scene_output_damage(scene_output, &reg);
+	scene_output_damage_node(scene_output, node, &reg);
 	pixman_region32_fini(&reg);
 }

@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <drm_fourcc.h>
 #include <wlr/interfaces/wlr_output.h>
@@ -313,9 +314,12 @@ static void frame_handle_output_commit(struct wl_listener *listener,
 	wl_list_init(&frame->output_commit.link);
 
 	struct wlr_buffer *src_buffer = event->state->buffer;
-	if (frame->box.x < 0 || frame->box.y < 0 ||
-			frame->box.x + frame->box.width > src_buffer->width ||
-			frame->box.y + frame->box.height > src_buffer->height) {
+	if (frame->box.width <= 0 || frame->box.height <= 0 ||
+			frame->box.x < 0 || frame->box.y < 0 ||
+			frame->box.width > src_buffer->width ||
+			frame->box.height > src_buffer->height ||
+			frame->box.x > src_buffer->width - frame->box.width ||
+			frame->box.y > src_buffer->height - frame->box.height) {
 		goto err;
 	}
 
@@ -495,6 +499,42 @@ static struct wlr_screencopy_v1_client *client_from_resource(
 	return wl_resource_get_user_data(resource);
 }
 
+static bool clip_box_to_bounds(struct wlr_box *dest,
+		const struct wlr_box *box, int width, int height) {
+	if (box->width <= 0 || box->height <= 0 || width <= 0 || height <= 0) {
+		return false;
+	}
+
+	int64_t x1 = box->x;
+	int64_t y1 = box->y;
+	int64_t x2 = x1 + box->width;
+	int64_t y2 = y1 + box->height;
+
+	if (x1 < 0) {
+		x1 = 0;
+	}
+	if (y1 < 0) {
+		y1 = 0;
+	}
+	if (x2 > width) {
+		x2 = width;
+	}
+	if (y2 > height) {
+		y2 = height;
+	}
+	if (x1 >= x2 || y1 >= y2) {
+		return false;
+	}
+
+	*dest = (struct wlr_box){
+		.x = x1,
+		.y = y1,
+		.width = x2 - x1,
+		.height = y2 - y1,
+	};
+	return true;
+}
+
 static void capture_output(struct wl_client *wl_client,
 		struct wlr_screencopy_v1_client *client, uint32_t version,
 		uint32_t id, int32_t overlay_cursor, struct wlr_output *output,
@@ -580,13 +620,18 @@ static void capture_output(struct wl_client *wl_client,
 
 	struct wlr_box buffer_box = {0};
 	if (box == NULL) {
+		if (output->width <= 0 || output->height <= 0) {
+			goto error;
+		}
 		buffer_box.width = output->width;
 		buffer_box.height = output->height;
 	} else {
 		int ow, oh;
 		wlr_output_effective_resolution(output, &ow, &oh);
 
-		buffer_box = *box;
+		if (!clip_box_to_bounds(&buffer_box, box, ow, oh)) {
+			goto error;
+		}
 
 		wlr_box_transform(&buffer_box, &buffer_box,
 			wlr_output_transform_invert(output->transform), ow, oh);
@@ -594,10 +639,18 @@ static void capture_output(struct wl_client *wl_client,
 		buffer_box.y *= output->scale;
 		buffer_box.width *= output->scale;
 		buffer_box.height *= output->scale;
+
+		if (!clip_box_to_bounds(&buffer_box, &buffer_box,
+				output->width, output->height)) {
+			goto error;
+		}
 	}
 
 	frame->box = buffer_box;
 	frame->shm_stride = pixel_format_info_min_stride(shm_info, buffer_box.width);
+	if (frame->shm_stride <= 0) {
+		goto error;
+	}
 
 	zwlr_screencopy_frame_v1_send_buffer(frame->resource,
 		convert_drm_format_to_wl_shm(frame->shm_format),

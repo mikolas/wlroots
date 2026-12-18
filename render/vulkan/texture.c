@@ -526,8 +526,11 @@ VkImage vulkan_import_dmabuf(struct wlr_vk_renderer *renderer,
 		return VK_NULL_HANDLE;
 	}
 
+	if (attribs->n_planes <= 0 || attribs->n_planes > WLR_DMABUF_MAX_PLANES) {
+		wlr_log(WLR_ERROR, "Invalid number of planes (%d)", attribs->n_planes);
+		return VK_NULL_HANDLE;
+	}
 	uint32_t plane_count = attribs->n_planes;
-	assert(plane_count < WLR_DMABUF_MAX_PLANES);
 	const struct wlr_vk_format_modifier_props *mod =
 		vulkan_format_props_find_modifier(fmt, attribs->modifier, for_render);
 	if (!mod) {

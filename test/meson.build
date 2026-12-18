@@ -34,6 +34,16 @@ if features.get('xwayland')
 			include_directories: wlr_inc,
 		),
 	)
+	test(
+		'vulkan_dmabuf',
+		executable(
+			'test-vulkan-dmabuf',
+			'test_vulkan_dmabuf.c',
+			link_with: lib_wlr_internal,
+			dependencies: wlr_deps,
+			include_directories: wlr_inc,
+		),
+	)
 endif
 
 test(
@@ -111,6 +121,26 @@ test(
 			protocols_client_header['tearing-control-v1'],
 		],
 		dependencies: [wlroots, wayland_client_test_dep],
+	),
+)
+
+test(
+	'screencopy',
+	executable(
+		'test-screencopy',
+		'test_screencopy.c',
+		link_with: lib_wlr_internal,
+		dependencies: wlr_deps,
+		include_directories: wlr_inc,
+	),
+)
+
+test(
+	'kfx_scene_damage',
+	executable(
+		'test-kfx-scene-damage',
+		'test_kfx_scene_damage.c',
+		dependencies: [wlroots, pixman],
 	),
 )
 
