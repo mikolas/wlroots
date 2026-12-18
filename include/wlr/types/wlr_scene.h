@@ -25,6 +25,7 @@
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_damage_ring.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
+#include <wlr/types/wlr_output.h>
 #include <wlr/util/addon.h>
 #include <wlr/util/box.h>
 
@@ -257,6 +258,8 @@ struct wlr_scene_output {
 		struct wlr_color_transform *prev_gamma_lut_color_transform;
 		struct wlr_color_transform *prev_supplied_color_transform;
 		struct wlr_color_transform *combined_color_transform;
+		bool has_prev_image_description;
+		struct wlr_output_image_description prev_image_description;
 
 		struct wl_listener output_commit;
 		struct wl_listener output_damage;

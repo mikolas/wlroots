@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <wlr/backend.h>
 #include <wlr/interfaces/wlr_output.h>
+#include <wlr/kfx/scene.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/swapchain.h>
 #include <wlr/types/wlr_compositor.h>
@@ -372,6 +373,7 @@ void wlr_output_init(struct wlr_output *output, struct wlr_backend *backend,
 	wl_signal_init(&output->events.description);
 	wl_signal_init(&output->events.request_state);
 	wl_signal_init(&output->events.destroy);
+	wl_signal_init(&output->capture_blocked_changed);
 
 	output->software_cursor_locks = env_parse_bool("WLR_NO_HARDWARE_CURSORS");
 	if (output->software_cursor_locks) {
@@ -402,6 +404,7 @@ void wlr_output_finish(struct wlr_output *output) {
 	assert(wl_list_empty(&output->events.description.listener_list));
 	assert(wl_list_empty(&output->events.request_state.listener_list));
 	assert(wl_list_empty(&output->events.destroy.listener_list));
+	assert(wl_list_empty(&output->capture_blocked_changed.listener_list));
 
 	wlr_output_destroy_global(output);
 
@@ -1017,4 +1020,16 @@ bool wlr_output_is_direct_scanout_allowed(struct wlr_output *output) {
 	}
 
 	return true;
+}
+
+void wlr_kfx_output_set_capture_blocked(struct wlr_output *output, bool blocked) {
+	if (output == NULL || output->capture_blocked == blocked) {
+		return;
+	}
+	output->capture_blocked = blocked;
+	wl_signal_emit_mutable(&output->capture_blocked_changed, output);
+}
+
+bool wlr_kfx_output_is_capture_blocked(struct wlr_output *output) {
+	return output != NULL && output->capture_blocked;
 }

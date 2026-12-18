@@ -146,6 +146,7 @@ static void frame_destroy(struct wlr_screencopy_frame_v1 *frame) {
 	wl_list_remove(&frame->link);
 	wl_list_remove(&frame->output_commit.link);
 	wl_list_remove(&frame->output_destroy.link);
+	wl_list_remove(&frame->output_capture_blocked.link);
 	// Make the frame resource inert
 	wl_resource_set_user_data(frame->resource, NULL);
 	wlr_buffer_unlock(frame->buffer);
@@ -287,7 +288,8 @@ static void frame_handle_output_commit(struct wl_listener *listener,
 	struct wlr_output_event_commit *event = data;
 	struct wlr_output *output = frame->output;
 
-	if (event->state->committed & WLR_OUTPUT_STATE_ENABLED && !output->enabled) {
+	if ((event->state->committed & WLR_OUTPUT_STATE_ENABLED && !output->enabled) ||
+			output->capture_blocked) {
 		goto err;
 	}
 
@@ -351,6 +353,16 @@ static void frame_handle_output_destroy(struct wl_listener *listener,
 	frame_destroy(frame);
 }
 
+static void frame_handle_output_capture_blocked(struct wl_listener *listener,
+		void *data) {
+	struct wlr_screencopy_frame_v1 *frame =
+		wl_container_of(listener, frame, output_capture_blocked);
+	if (frame->output->capture_blocked) {
+		zwlr_screencopy_frame_v1_send_failed(frame->resource);
+		frame_destroy(frame);
+	}
+}
+
 static void frame_handle_copy(struct wl_client *wl_client,
 		struct wl_resource *frame_resource,
 		struct wl_resource *buffer_resource) {
@@ -361,7 +373,7 @@ static void frame_handle_copy(struct wl_client *wl_client,
 
 	struct wlr_output *output = frame->output;
 
-	if (!output->enabled) {
+	if (!output->enabled || output->capture_blocked) {
 		zwlr_screencopy_frame_v1_send_failed(frame->resource);
 		frame_destroy(frame);
 		return;
@@ -505,7 +517,7 @@ static void capture_output(struct wl_client *wl_client,
 	wl_resource_set_implementation(frame->resource, &frame_impl, frame,
 		frame_handle_resource_destroy);
 
-	if (output == NULL || !output->enabled) {
+	if (output == NULL || !output->enabled || output->capture_blocked) {
 		wl_resource_set_user_data(frame->resource, NULL);
 		zwlr_screencopy_frame_v1_send_failed(frame->resource);
 		free(frame);
@@ -521,6 +533,9 @@ static void capture_output(struct wl_client *wl_client,
 
 	wl_signal_add(&output->events.destroy, &frame->output_destroy);
 	frame->output_destroy.notify = frame_handle_output_destroy;
+
+	wl_signal_add(&output->capture_blocked_changed, &frame->output_capture_blocked);
+	frame->output_capture_blocked.notify = frame_handle_output_capture_blocked;
 
 	struct wlr_renderer *renderer = output->renderer;
 	assert(renderer);

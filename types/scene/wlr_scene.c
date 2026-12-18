@@ -2337,10 +2337,36 @@ static bool kfx_color_transform_extract_matrix(struct wlr_color_transform *tr,
 	return false;
 }
 
+static bool output_image_description_matches(
+		const struct wlr_output_image_description *desc,
+		bool has_prev, const struct wlr_output_image_description *prev) {
+	if (desc == NULL) {
+		return !has_prev;
+	}
+	if (!has_prev) {
+		return false;
+	}
+	return desc->primaries == prev->primaries &&
+		desc->transfer_function == prev->transfer_function &&
+		desc->mastering_display_primaries.red.x == prev->mastering_display_primaries.red.x &&
+		desc->mastering_display_primaries.red.y == prev->mastering_display_primaries.red.y &&
+		desc->mastering_display_primaries.green.x == prev->mastering_display_primaries.green.x &&
+		desc->mastering_display_primaries.green.y == prev->mastering_display_primaries.green.y &&
+		desc->mastering_display_primaries.blue.x == prev->mastering_display_primaries.blue.x &&
+		desc->mastering_display_primaries.blue.y == prev->mastering_display_primaries.blue.y &&
+		desc->mastering_display_primaries.white.x == prev->mastering_display_primaries.white.x &&
+		desc->mastering_display_primaries.white.y == prev->mastering_display_primaries.white.y &&
+		desc->mastering_luminance.min == prev->mastering_luminance.min &&
+		desc->mastering_luminance.max == prev->mastering_luminance.max &&
+		desc->max_cll == prev->max_cll &&
+		desc->max_fall == prev->max_fall;
+}
+
 static bool scene_output_combine_color_transforms(
 		struct wlr_scene_output *scene_output, struct wlr_color_transform *supplied,
 		const struct wlr_output_image_description *img_desc, bool render_gamma_lut) {
 	bool result = false;
+	struct wlr_color_transform *supplied_prefix = NULL;
 	struct wlr_color_transform *color_matrix = NULL;
 	struct wlr_color_transform *inv_eotf = NULL;
 	struct wlr_color_transform *user_gamma = NULL;
@@ -2367,10 +2393,12 @@ static bool scene_output_combine_color_transforms(
 			matrix[i] *= luminance_multiplier;
 		}
 		float supplied_matrix[9];
-		if (supplied != NULL && kfx_color_transform_extract_matrix(supplied, supplied_matrix)) {
-			wlr_matrix_multiply(matrix, matrix, supplied_matrix);
-		} else {
-			assert(supplied == NULL);
+		if (supplied != NULL) {
+			if (kfx_color_transform_extract_matrix(supplied, supplied_matrix)) {
+				wlr_matrix_multiply(matrix, matrix, supplied_matrix);
+			} else {
+				supplied_prefix = wlr_color_transform_ref(supplied);
+			}
 		}
 
 		color_matrix = wlr_color_transform_init_matrix(matrix);
@@ -2395,6 +2423,7 @@ static bool scene_output_combine_color_transforms(
 
 	struct wlr_color_transform *combined;
 	struct wlr_color_transform *transforms[] = {
+		supplied_prefix,
 		color_matrix,
 		inv_eotf,
 		user_gamma,
@@ -2410,10 +2439,18 @@ static bool scene_output_combine_color_transforms(
 	scene_output->prev_supplied_color_transform = supplied ? wlr_color_transform_ref(supplied) : NULL;
 	wlr_color_transform_unref(scene_output->combined_color_transform);
 	scene_output->combined_color_transform = combined;
+	if (img_desc != NULL) {
+		scene_output->has_prev_image_description = true;
+		scene_output->prev_image_description = *img_desc;
+	} else {
+		scene_output->has_prev_image_description = false;
+		scene_output->prev_image_description = (struct wlr_output_image_description){0};
+	}
 
 	result = true;
 
 cleanup_transforms:
+	wlr_color_transform_unref(supplied_prefix);
 	wlr_color_transform_unref(color_matrix);
 	wlr_color_transform_unref(inv_eotf);
 	wlr_color_transform_unref(user_gamma);
@@ -2445,10 +2482,13 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 
 	const struct wlr_output_image_description *output_description =
 		output_pending_image_description(output, state);
-	bool kfx_color_dirty = kfx_output_consume_color_dirty(output);
+	bool kfx_color_dirty = kfx_output_has_color_dirty(output);
+	bool image_desc_changed = !output_image_description_matches(output_description,
+		scene_output->has_prev_image_description, &scene_output->prev_image_description);
 	if (kfx_color_dirty ||
 			scene_output->prev_supplied_color_transform != options->color_transform ||
-			(state->committed & WLR_OUTPUT_STATE_IMAGE_DESCRIPTION)) {
+			(state->committed & WLR_OUTPUT_STATE_IMAGE_DESCRIPTION) ||
+			image_desc_changed) {
 		scene_output_damage_whole(scene_output);
 	}
 
@@ -2644,11 +2684,15 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 			&& scene_output->gamma_lut_color_transform != scene_output->prev_gamma_lut_color_transform)
 			|| scene_output->prev_supplied_color_transform != options->color_transform
 			|| (state->committed & WLR_OUTPUT_STATE_IMAGE_DESCRIPTION)
+			|| image_desc_changed
 			|| kfx_color_dirty) {
 		if (!scene_output_combine_color_transforms(scene_output, options->color_transform,
 				output_description, render_gamma_lut)) {
 			wlr_buffer_unlock(buffer);
 			return false;
+		}
+		if (kfx_color_dirty) {
+			kfx_output_consume_color_dirty(output);
 		}
 	}
 

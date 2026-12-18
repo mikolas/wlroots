@@ -4,6 +4,7 @@
 #include <wlr/interfaces/wlr_ext_image_capture_source_v1.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_ext_image_copy_capture_v1.h>
+#include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/render/wlr_renderer.h>
 #include "ext-image-copy-capture-v1-protocol.h"
@@ -452,6 +453,13 @@ static void session_create(struct wl_resource *parent_resource, uint32_t new_id,
 	wl_resource_set_implementation(session_resource, &session_impl, NULL,
 		session_handle_resource_destroy);
 
+	if (source != NULL) {
+		struct wlr_output *output = wlr_output_try_from_ext_image_capture_source_v1(source);
+		if (output != NULL && output->capture_blocked) {
+			source = NULL;
+		}
+	}
+
 	if (source == NULL) {
 		ext_image_copy_capture_session_v1_send_stopped(session_resource);
 		return;
@@ -605,6 +613,12 @@ static void manager_handle_create_pointer_cursor_session(struct wl_client *clien
 	}
 
 	struct wlr_ext_image_capture_source_v1_cursor *source_cursor = NULL;
+	if (source != NULL) {
+		struct wlr_output *output = wlr_output_try_from_ext_image_capture_source_v1(source);
+		if (output != NULL && output->capture_blocked) {
+			source = NULL;
+		}
+	}
 	if (source != NULL && seat != NULL && source->impl->get_pointer_cursor) {
 		source_cursor = source->impl->get_pointer_cursor(source, seat);
 	}

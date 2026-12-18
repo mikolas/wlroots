@@ -271,6 +271,8 @@ struct wlr_output {
 		struct wlr_output_image_description image_description_value;
 		struct wlr_color_transform *color_transform;
 		struct wlr_color_primaries default_primaries_value;
+		bool capture_blocked;
+		struct wl_signal capture_blocked_changed;
 	} WLR_PRIVATE;
 };
 

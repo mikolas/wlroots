@@ -421,6 +421,9 @@ bool vulkan_submit_stage_wait(struct wlr_vk_renderer *renderer) {
 		vulkan_reset_command_buffer(cb);
 		return false;
 	}
+	if (timeline_point > renderer->submitted_timeline_point) {
+		renderer->submitted_timeline_point = timeline_point;
+	}
 
 	// NOTE: don't release stage allocations here since they may still be
 	// used for reading. Will be done next frame.
@@ -573,10 +576,15 @@ static struct wlr_vk_command_buffer *get_command_buffer(
 	}
 
 	// Block until a busy command buffer becomes available
+	if (wait == NULL) {
+		wlr_log(WLR_ERROR, "All %d Vulkan command buffers are currently recording",
+			VULKAN_COMMAND_BUFFERS_CAP);
+		return NULL;
+	}
 	if (!vulkan_wait_command_buffer(wait, renderer)) {
 		return NULL;
 	}
-	kfx_vk_cb_release(wait, renderer);
+	release_command_buffer_resources(wait, renderer, now);
 	return wait;
 }
 
@@ -1096,6 +1104,10 @@ bool vulkan_sync_render_pass_release(struct wlr_vk_renderer *renderer,
 
 		struct wlr_vk_render_pass_texture *pass_texture;
 		wl_array_for_each(pass_texture, &pass->textures) {
+			if (!pass_texture->texture->dmabuf_imported ||
+					pass_texture->texture->buffer == NULL) {
+				continue;
+			}
 			if (!buffer_import_sync_file(pass_texture->texture->buffer, DMA_BUF_SYNC_READ, sync_file_fd)) {
 				goto out;
 			}

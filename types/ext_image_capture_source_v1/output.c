@@ -30,6 +30,7 @@ struct wlr_ext_output_image_capture_source_v1 {
 	struct wlr_output *output;
 
 	struct wl_listener output_commit;
+	struct wl_listener output_capture_blocked;
 
 	struct output_cursor_source cursor;
 
@@ -85,6 +86,12 @@ static void output_source_copy_frame(struct wlr_ext_image_capture_source_v1 *bas
 	struct wlr_ext_output_image_capture_source_v1_frame_event *event =
 		wl_container_of(base_event, event, base);
 
+	if (source->output->capture_blocked) {
+		wlr_ext_image_copy_capture_frame_v1_fail(frame,
+			EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED);
+		return;
+	}
+
 	if (wlr_ext_image_copy_capture_frame_v1_copy_buffer(frame,
 			event->buffer, source->output->renderer)) {
 		wlr_ext_image_copy_capture_frame_v1_ready(frame,
@@ -127,6 +134,10 @@ static void source_handle_output_commit(struct wl_listener *listener,
 	struct wlr_ext_output_image_capture_source_v1 *source = wl_container_of(listener, source, output_commit);
 	struct wlr_output_event_commit *event = data;
 
+	if (source->output->capture_blocked) {
+		return;
+	}
+
 	if (event->state->committed & (WLR_OUTPUT_STATE_MODE |
 			WLR_OUTPUT_STATE_RENDER_FORMAT | WLR_OUTPUT_STATE_ENABLED)) {
 		source_update_buffer_constraints(source);
@@ -167,8 +178,18 @@ static void output_addon_destroy(struct wlr_addon *addon) {
 	wlr_ext_image_capture_source_v1_finish(&source->base);
 	output_cursor_source_finish(&source->cursor);
 	wl_list_remove(&source->output_commit.link);
+	wl_list_remove(&source->output_capture_blocked.link);
 	wlr_addon_finish(&source->addon);
 	free(source);
+}
+
+static void source_handle_output_capture_blocked(struct wl_listener *listener,
+		void *data) {
+	struct wlr_ext_output_image_capture_source_v1 *source =
+		wl_container_of(listener, source, output_capture_blocked);
+	if (source->output->capture_blocked) {
+		output_addon_destroy(&source->addon);
+	}
 }
 
 static const struct wlr_addon_interface output_addon_impl = {
@@ -180,7 +201,7 @@ static void output_manager_handle_create_source(struct wl_client *client,
 		struct wl_resource *manager_resource, uint32_t new_id,
 		struct wl_resource *output_resource) {
 	struct wlr_output *output = wlr_output_from_resource(output_resource);
-	if (output == NULL) {
+	if (output == NULL || output->capture_blocked) {
 		wlr_ext_image_capture_source_v1_create_resource(NULL, client, new_id);
 		return;
 	}
@@ -202,6 +223,9 @@ static void output_manager_handle_create_source(struct wl_client *client,
 
 		source->output_commit.notify = source_handle_output_commit;
 		wl_signal_add(&output->events.commit, &source->output_commit);
+
+		source->output_capture_blocked.notify = source_handle_output_capture_blocked;
+		wl_signal_add(&output->capture_blocked_changed, &source->output_capture_blocked);
 
 		source_update_buffer_constraints(source);
 
@@ -280,6 +304,11 @@ static void output_cursor_source_copy_frame(struct wlr_ext_image_capture_source_
 		struct wlr_ext_image_capture_source_v1_frame_event *base_event) {
 	struct output_cursor_source *cursor_source = wl_container_of(base, cursor_source, base);
 
+	if (cursor_source->output->capture_blocked) {
+		wlr_ext_image_copy_capture_frame_v1_fail(frame, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED);
+		return;
+	}
+
 	struct wlr_buffer *src_buffer = cursor_source->output->cursor_front_buffer;
 	if (src_buffer == NULL) {
 		wlr_ext_image_copy_capture_frame_v1_fail(frame, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED);
@@ -347,6 +376,10 @@ static void output_cursor_source_handle_output_commit(struct wl_listener *listen
 		void *data) {
 	struct output_cursor_source *cursor_source = wl_container_of(listener, cursor_source, output_commit);
 	struct wlr_output_event_commit *event = data;
+
+	if (cursor_source->output->capture_blocked) {
+		return;
+	}
 
 	output_cursor_source_update(cursor_source);
 

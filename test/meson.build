@@ -80,3 +80,23 @@ test(
 		dependencies: [wlroots, wayland_client_test_dep],
 	),
 )
+
+test(
+	'kfx_hardening',
+	executable(
+		'test-kfx-hardening',
+		[
+			'test_kfx_hardening.c',
+			protocols_code['wlr-screencopy-unstable-v1'],
+			protocols_client_header['wlr-screencopy-unstable-v1'],
+			protocols_code['wlr-export-dmabuf-unstable-v1'],
+			protocols_client_header['wlr-export-dmabuf-unstable-v1'],
+			protocols_code['ext-image-copy-capture-v1'],
+			protocols_client_header['ext-image-copy-capture-v1'],
+			protocols_code['ext-image-capture-source-v1'],
+			protocols_client_header['ext-image-capture-source-v1'],
+			protocols_code['ext-foreign-toplevel-list-v1'],
+		],
+		dependencies: [wlroots, wayland_client_test_dep],
+	),
+)

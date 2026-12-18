@@ -274,6 +274,13 @@ bool wlr_kfx_scene_output_render_below(struct wlr_scene_output *scene_output,
 		.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
 	});
 
+	float hdr_sdr_white = 0.0f;
+	if (output->image_description != NULL &&
+			output->image_description->transfer_function == WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ) {
+		float sdr_w = kfx_output_get_sdr_white_nits(output);
+		hdr_sdr_white = (sdr_w > 0.0f) ? sdr_w : 203.0f;
+	}
+
 	float eff_scale = scale / (float)downscale;
 	int trans_w_ds = (int)round((double)trans_width / (double)downscale);
 	int trans_h_ds = (int)round((double)trans_height / (double)downscale);
@@ -397,6 +404,10 @@ bool wlr_kfx_scene_output_render_below(struct wlr_scene_output *scene_output,
 			struct wlr_color_luminances src_lum, srgb_lum;
 			wlr_color_transfer_function_get_default_luminance(
 				scene_buffer->transfer_function, &src_lum);
+			if (scene_buffer->transfer_function == WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ &&
+					hdr_sdr_white > 0.0f) {
+				src_lum.reference = hdr_sdr_white;
+			}
 			wlr_color_transfer_function_get_default_luminance(
 				WLR_COLOR_TRANSFER_FUNCTION_SRGB, &srgb_lum);
 			float luminance_multiplier =

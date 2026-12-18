@@ -1249,6 +1249,17 @@ static void drm_connector_destroy_output(struct wlr_output *output) {
 
 	dealloc_crtc(conn);
 
+	if (conn->hdr_output_metadata != 0) {
+		if (drmModeDestroyPropertyBlob(conn->backend->fd, conn->hdr_output_metadata) != 0) {
+			wlr_log_errno(WLR_ERROR, "Failed to destroy HDR_OUTPUT_METADATA blob");
+		}
+		conn->hdr_output_metadata = 0;
+	}
+	conn->colorspace = 0;
+	conn->hdr_max_cll_nits = 0.0f;
+	conn->hdr_max_fall_nits = 0.0f;
+	conn->hdr_min_luma_nits = 0.0f;
+
 	conn->status = DRM_MODE_DISCONNECTED;
 	drm_connector_set_pending_page_flip(conn, NULL);
 

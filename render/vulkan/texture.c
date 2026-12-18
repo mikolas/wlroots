@@ -197,6 +197,13 @@ void vulkan_texture_destroy(struct wlr_vk_texture *texture) {
 		return;
 	}
 
+	if (texture->owned) {
+		wl_list_remove(&texture->foreign_link);
+		texture->foreign_link.prev = NULL;
+		texture->foreign_link.next = NULL;
+		texture->owned = false;
+	}
+
 	wl_list_remove(&texture->link);
 
 	VkDevice dev = texture->renderer->dev->dev;

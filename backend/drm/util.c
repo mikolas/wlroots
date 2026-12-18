@@ -60,7 +60,7 @@ static void kfx_edid_scan_did2_cta_hdr(const uint8_t *data, size_t len,
 	}
 	for (size_t off = 128; off + 128 <= len; off += 128) {
 		const uint8_t *b = data + off;
-		if (b[0] != 0x70) {
+		if (b[0] != 0x70 || (b[1] & 0xF0) != 0x20) {
 			continue;
 		}
 		uint8_t ext_sum = 0;

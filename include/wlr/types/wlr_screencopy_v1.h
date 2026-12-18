@@ -65,6 +65,7 @@ struct wlr_screencopy_frame_v1 {
 	struct {
 		struct wl_listener output_commit;
 		struct wl_listener output_destroy;
+		struct wl_listener output_capture_blocked;
 	} WLR_PRIVATE;
 };
 

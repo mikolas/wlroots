@@ -37,8 +37,9 @@ static bool switch_type_from_libinput(enum libinput_switch type, enum wlr_switch
 		*out = WLR_SWITCH_TYPE_KEYPAD_SLIDE;
 		return true;
 #endif
+	default:
+		return false;
 	}
-	return false;
 }
 
 static bool switch_state_from_libinput(enum libinput_switch_state state, enum wlr_switch_state *out) {

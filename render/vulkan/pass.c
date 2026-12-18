@@ -259,14 +259,6 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 		goto error;
 	}
 
-	if (vulkan_record_stage_cb(renderer) == VK_NULL_HANDLE) {
-		goto error;
-	}
-
-	stage_cb = renderer->stage.cb;
-	assert(stage_cb != NULL);
-	renderer->stage.cb = NULL;
-
 	if (pass->two_pass) {
 		// Apply output shader to map blend image to actual output image
 		vkCmdNextSubpass(render_cb->vk, VK_SUBPASS_CONTENTS_INLINE);
@@ -382,9 +374,6 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 			VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 			VK_ACCESS_SHADER_READ_BIT);
-		if (pass->kfx_target_transitioned != NULL) {
-			*pass->kfx_target_transitioned = true;
-		}
 	}
 
 	size_t pass_textures_len = pass->textures.size / sizeof(struct wlr_vk_render_pass_texture);
@@ -405,13 +394,51 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 		goto error;
 	}
 
+	bool has_dmabuf_texture = false;
+	struct wlr_vk_render_pass_texture *pass_texture;
+	wl_array_for_each(pass_texture, &pass->textures) {
+		if (pass_texture->texture->dmabuf_imported &&
+				pass_texture->texture->buffer != NULL) {
+			has_dmabuf_texture = true;
+			break;
+		}
+	}
+	bool need_sync_release = pass->signal_timeline != NULL ||
+		render_buffer != NULL || has_dmabuf_texture;
+	if (need_sync_release &&
+			(renderer->dev->implicit_sync_interop || pass->signal_timeline != NULL)) {
+		if (render_cb->binary_semaphore == VK_NULL_HANDLE) {
+			VkExportSemaphoreCreateInfo export_info = {
+				.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
+				.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+			};
+			VkSemaphoreCreateInfo semaphore_info = {
+				.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+				.pNext = &export_info,
+			};
+			VkResult sem_res = vkCreateSemaphore(renderer->dev->dev, &semaphore_info,
+				NULL, &render_cb->binary_semaphore);
+			if (sem_res != VK_SUCCESS) {
+				wlr_vk_error("vkCreateSemaphore", sem_res);
+				free(acquire_barriers);
+				free(release_barriers);
+				goto error;
+			}
+		}
+	}
+
+	if (vulkan_record_stage_cb(renderer) == VK_NULL_HANDLE) {
+		free(acquire_barriers);
+		free(release_barriers);
+		goto error;
+	}
+	stage_cb = renderer->stage.cb;
+	assert(stage_cb != NULL);
+	renderer->stage.cb = NULL;
+
 	struct wlr_vk_texture *texture, *tmp_tex;
 	size_t idx = 0;
 	wl_list_for_each_safe(texture, tmp_tex, &renderer->foreign_textures, foreign_link) {
-		if (!texture->transitioned) {
-			texture->transitioned = true;
-		}
-
 		// acquire
 		acquire_barriers[idx] = (VkImageMemoryBarrier){
 			.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -449,7 +476,6 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 	}
 
 	uint32_t render_wait_len = 0;
-	struct wlr_vk_render_pass_texture *pass_texture;
 	wl_array_for_each(pass_texture, &pass->textures) {
 		int sync_file_fds[WLR_DMABUF_MAX_PLANES];
 		for (size_t i = 0; i < WLR_DMABUF_MAX_PLANES; i++) {
@@ -505,7 +531,6 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 	VkImageLayout src_layout = VK_IMAGE_LAYOUT_GENERAL;
 	if (!pass->render_buffer_out->transitioned) {
 		src_layout = VK_IMAGE_LAYOUT_PREINITIALIZED;
-		pass->render_buffer_out->transitioned = true;
 	}
 
 	if (pass->two_pass) {
@@ -515,7 +540,6 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 		VkImageLayout blend_src_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		if (!render_buffer->two_pass.blend_transitioned) {
 			blend_src_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-			render_buffer->two_pass.blend_transitioned = true;
 		}
 
 		VkImageMemoryBarrier blend_acq_barrier = {
@@ -638,27 +662,8 @@ skip_render_buffer:
 		.semaphore = renderer->timeline_semaphore,
 		.value = render_timeline_point,
 	};
-	bool need_sync_release = pass->signal_timeline != NULL ||
-		render_buffer != NULL || pass_textures_len > 0;
 	if (need_sync_release &&
 			(renderer->dev->implicit_sync_interop || pass->signal_timeline != NULL)) {
-		if (render_cb->binary_semaphore == VK_NULL_HANDLE) {
-			VkExportSemaphoreCreateInfo export_info = {
-				.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
-				.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-			};
-			VkSemaphoreCreateInfo semaphore_info = {
-				.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-				.pNext = &export_info,
-			};
-			VkResult res = vkCreateSemaphore(renderer->dev->dev, &semaphore_info,
-				NULL, &render_cb->binary_semaphore);
-			if (res != VK_SUCCESS) {
-				wlr_vk_error("vkCreateSemaphore", res);
-				goto error;
-			}
-		}
-
 		render_signal[render_signal_len++] = (VkSemaphoreSubmitInfoKHR){
 			.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO_KHR,
 			.semaphore = render_cb->binary_semaphore,
@@ -689,6 +694,24 @@ skip_render_buffer:
 	}
 
 	renderer->stage.last_timeline_point = stage_timeline_point;
+	if (render_timeline_point > renderer->submitted_timeline_point) {
+		renderer->submitted_timeline_point = render_timeline_point;
+	}
+
+	if (pass->kfx_target != NULL && pass->kfx_target_transitioned != NULL) {
+		*pass->kfx_target_transitioned = true;
+	}
+	if (render_buffer != NULL) {
+		pass->render_buffer_out->transitioned = true;
+		if (pass->two_pass) {
+			render_buffer->two_pass.blend_transitioned = true;
+		}
+	}
+	wl_array_for_each(pass_texture, &pass->textures) {
+		if (pass_texture->texture->dmabuf_imported) {
+			pass_texture->texture->transitioned = true;
+		}
+	}
 
 	free(render_wait);
 
@@ -714,6 +737,15 @@ skip_render_buffer:
 
 error:
 	free(render_wait);
+	{
+		struct wlr_vk_texture *ftex, *ftex_tmp;
+		wl_list_for_each_safe(ftex, ftex_tmp, &renderer->foreign_textures, foreign_link) {
+			wl_list_remove(&ftex->foreign_link);
+			ftex->foreign_link.prev = NULL;
+			ftex->foreign_link.next = NULL;
+			ftex->owned = false;
+		}
+	}
 	vulkan_reset_command_buffer(stage_cb);
 	vulkan_reset_command_buffer(render_cb);
 	if (render_buffer != NULL) {
@@ -1391,7 +1423,7 @@ struct wlr_vk_render_pass *vulkan_begin_render_pass_with_flags(struct wlr_vk_ren
 
 	struct wlr_vk_command_buffer *cb = vulkan_acquire_command_buffer(renderer);
 	if (cb == NULL) {
-		free(pass);
+		render_pass_destroy(pass);
 		return NULL;
 	}
 
@@ -1402,7 +1434,7 @@ struct wlr_vk_render_pass *vulkan_begin_render_pass_with_flags(struct wlr_vk_ren
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("vkBeginCommandBuffer", res);
 		vulkan_reset_command_buffer(cb);
-		free(pass);
+		render_pass_destroy(pass);
 		return NULL;
 	}
 

@@ -253,6 +253,11 @@ bool kfx_output_get_dither(struct wlr_output *output) {
 	return state != NULL && state->dither;
 }
 
+bool kfx_output_has_color_dirty(struct wlr_output *output) {
+	struct kfx_output_state *state = kfx_output_get_or_create_state(output, false);
+	return state != NULL && state->color_dirty;
+}
+
 bool kfx_output_consume_color_dirty(struct wlr_output *output) {
 	struct kfx_output_state *state = kfx_output_get_or_create_state(output, false);
 	if (state == NULL || !state->color_dirty) {

@@ -68,6 +68,8 @@ void wlr_kfx_output_set_tonemap(struct wlr_output *output, bool enable_tonemap,
 	float peak_luminance_nits);
 bool wlr_kfx_output_get_tonemap(struct wlr_output *output, float *out_peak_luminance_nits);
 float wlr_kfx_output_get_hdr_headroom(struct wlr_output *output);
+void wlr_kfx_output_set_capture_blocked(struct wlr_output *output, bool blocked);
+bool wlr_kfx_output_is_capture_blocked(struct wlr_output *output);
 
 struct wlr_kfx_output_hdr_caps {
 	bool supported;      /* BT.2020 + ST2084 PQ (and DRM props on live connectors) */
