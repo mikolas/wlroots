@@ -189,4 +189,13 @@ xcb_void_cookie_t xwm_send_event_with_size(xcb_connection_t *c,
 
 void xwm_schedule_flush(struct wlr_xwm *xwm);
 
+void xwm_handle_surface_id_message(struct wlr_xwm *xwm,
+	xcb_client_message_event_t *ev);
+void xwm_handle_surface_serial_message(struct wlr_xwm *xwm,
+	xcb_client_message_event_t *ev);
+void xwm_handle_compositor_new_surface(struct wl_listener *listener,
+	void *data);
+void xwm_handle_shell_v1_new_surface(struct wl_listener *listener,
+	void *data);
+
 #endif

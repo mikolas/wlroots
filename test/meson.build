@@ -22,3 +22,16 @@ if features.get('drm-backend')
 		),
 	)
 endif
+
+if features.get('xwayland')
+	test(
+		'xwm',
+		executable(
+			'test-xwm',
+			'test_xwm.c',
+			link_with: lib_wlr_internal,
+			dependencies: wlr_deps,
+			include_directories: wlr_inc,
+		),
+	)
+endif
