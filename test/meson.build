@@ -100,3 +100,12 @@ test(
 		dependencies: [wlroots, wayland_client_test_dep],
 	),
 )
+
+test(
+	'kfx_scene_damage',
+	executable(
+		'test-kfx-scene-damage',
+		'test_kfx_scene_damage.c',
+		dependencies: [wlroots, pixman],
+	),
+)

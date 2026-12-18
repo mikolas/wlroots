@@ -79,6 +79,7 @@ struct wlr_scene_node {
 
 	struct {
 		pixman_region32_t visible;
+		uint64_t kfx_damage_query_gen;
 	} WLR_PRIVATE;
 };
 
@@ -118,6 +119,7 @@ struct wlr_scene {
 		bool direct_scanout;
 		bool calculate_visibility;
 		bool highlight_transparent_region;
+		uint64_t kfx_damage_query_gen;
 	} WLR_PRIVATE;
 };
 
@@ -239,6 +241,9 @@ struct wlr_scene_output {
 
 	struct {
 		pixman_region32_t pending_commit_damage;
+		pixman_region32_t kfx_unattributed_damage;
+		struct wl_list kfx_node_damages; // kfx_node_damage.link
+		size_t kfx_node_damages_count;
 
 		uint8_t index;
 

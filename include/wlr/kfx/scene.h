@@ -84,8 +84,12 @@ bool wlr_kfx_output_get_hdr_caps(struct wlr_output *output,
 
 bool wlr_kfx_scene_output_damage_intersects(struct wlr_scene_output *scene_output,
 	const struct wlr_box *box);
+bool wlr_kfx_scene_output_damage_intersects_below(struct wlr_scene_output *scene_output,
+	struct wlr_scene_node *boundary, const struct wlr_box *box);
 void wlr_kfx_scene_output_damage_box(struct wlr_scene_output *scene_output,
 	const struct wlr_box *box);
+void wlr_kfx_scene_output_damage_node_box(struct wlr_scene_output *scene_output,
+	struct wlr_scene_node *node, const struct wlr_box *box);
 
 bool wlr_kfx_scene_output_render_below(struct wlr_scene_output *scene_output,
 	struct wlr_scene_node *node, const struct wlr_box *box,
