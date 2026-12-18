@@ -68,6 +68,19 @@ static void drm_lease_connector_v1_destroy(
 
 	wlr_log(WLR_DEBUG, "Destroying connector %s", connector->output->name);
 
+	struct wlr_drm_lease_request_v1 *request;
+	wl_list_for_each(request, &connector->device->requests, link) {
+		for (size_t i = 0; i < request->n_connectors; ++i) {
+			if (request->connectors[i] == connector) {
+				request->invalid = true;
+				free(request->connectors);
+				request->connectors = NULL;
+				request->n_connectors = 0;
+				break;
+			}
+		}
+	}
+
 	struct wl_resource *resource, *tmp;
 	wl_resource_for_each_safe(resource, tmp, &connector->resources) {
 		wp_drm_lease_connector_v1_send_withdrawn(resource);
@@ -251,6 +264,10 @@ static void drm_lease_request_v1_handle_request_connector(
 		wl_resource_post_error(request_resource,
 				WP_DRM_LEASE_REQUEST_V1_ERROR_WRONG_DEVICE,
 				"The requested connector belongs to another device");
+		return;
+	}
+
+	if (request->invalid) {
 		return;
 	}
 
