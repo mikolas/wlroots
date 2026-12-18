@@ -143,3 +143,14 @@ test(
 		dependencies: [wlroots, pixman],
 	),
 )
+
+test(
+	'kfx_scanout',
+	executable(
+		'test-kfx-scanout',
+		'test_kfx_scanout.c',
+		link_with: lib_wlr_internal,
+		dependencies: wlr_deps,
+		include_directories: wlr_inc,
+	),
+)

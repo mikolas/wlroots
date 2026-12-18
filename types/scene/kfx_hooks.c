@@ -242,10 +242,44 @@ float wlr_kfx_output_get_brightness(struct wlr_output *output) {
 	return kfx_output_get_brightness(output);
 }
 
-bool kfx_output_requires_two_pass(struct wlr_output *output) {
+static bool kfx_image_description_is_pq(
+		const struct wlr_output_image_description *img_desc) {
+	return img_desc != NULL &&
+		img_desc->transfer_function == WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ;
+}
+
+bool kfx_output_blocks_direct_scanout(struct wlr_output *output,
+		const struct wlr_output_image_description *img_desc) {
 	struct kfx_output_state *state = kfx_output_get_or_create_state(output, false);
-	return state != NULL && (state->require_two_pass || state->dither ||
-		state->tonemap || state->sdr_white_nits > 0.0f || state->brightness > 0.0f);
+	if (state == NULL) {
+		return false;
+	}
+	if (state->require_two_pass) {
+		return true;
+	}
+	if (!kfx_image_description_is_pq(img_desc)) {
+		return false;
+	}
+	if (state->brightness > 0.0f) {
+		return true;
+	}
+	return kfx_output_get_tonemap_params(output, img_desc, NULL, NULL);
+}
+
+bool kfx_output_requires_two_pass(struct wlr_output *output,
+		const struct wlr_output_image_description *img_desc) {
+	struct kfx_output_state *state = kfx_output_get_or_create_state(output, false);
+	if (state == NULL) {
+		return false;
+	}
+	if (state->require_two_pass || state->dither) {
+		return true;
+	}
+	if (!kfx_image_description_is_pq(img_desc)) {
+		return false;
+	}
+	return state->sdr_white_nits > 0.0f || state->brightness > 0.0f ||
+		kfx_output_get_tonemap_params(output, img_desc, NULL, NULL);
 }
 
 bool kfx_output_get_dither(struct wlr_output *output) {
@@ -302,6 +336,9 @@ bool kfx_output_get_tonemap_params(struct wlr_output *output,
 	}
 	if (out_knee_pq != NULL) {
 		*out_knee_pq = 0.0f;
+	}
+	if (!kfx_image_description_is_pq(img_desc)) {
+		return false;
 	}
 	struct kfx_output_state *state = kfx_output_get_or_create_state(output, false);
 	if (state == NULL || !state->tonemap) {
