@@ -134,3 +134,12 @@ test(
 		include_directories: wlr_inc,
 	),
 )
+
+test(
+	'kfx_scene_damage',
+	executable(
+		'test-kfx-scene-damage',
+		'test_kfx_scene_damage.c',
+		dependencies: [wlroots, pixman],
+	),
+)
