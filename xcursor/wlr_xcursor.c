@@ -163,7 +163,11 @@ static struct wlr_xcursor *xcursor_create_from_xcursor_images(
 			break;
 		}
 
-		cursor->total_delay += image->delay;
+		if (image->delay > UINT32_MAX - cursor->total_delay) {
+			cursor->total_delay = UINT32_MAX;
+		} else {
+			cursor->total_delay += image->delay;
+		}
 		cursor->images[i] = image;
 		cursor->image_count++;
 	}
@@ -304,14 +308,14 @@ struct wlr_xcursor *wlr_xcursor_theme_get_cursor(struct wlr_xcursor_theme *theme
 
 static int xcursor_frame_and_duration(struct wlr_xcursor *cursor,
 		uint32_t time, uint32_t *duration) {
-	if (cursor->image_count == 1) {
+	if (cursor->image_count <= 1 || cursor->total_delay == 0) {
 		if (duration) {
 			*duration = 0;
 		}
 		return 0;
 	}
 
-	int i = 0;
+	unsigned int i = 0;
 	uint32_t t = time % cursor->total_delay;
 
 	/* If there is a 0 delay in the image set then this
@@ -321,7 +325,7 @@ static int xcursor_frame_and_duration(struct wlr_xcursor *cursor,
 	 * seen one in a cursor file, we haven't bothered to
 	 * "fix" this.
 	 */
-	while (t - cursor->images[i]->delay < t) {
+	while (i + 1 < cursor->image_count && t - cursor->images[i]->delay < t) {
 		t -= cursor->images[i++]->delay;
 	}
 
