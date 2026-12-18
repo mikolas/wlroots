@@ -35,3 +35,8 @@ if features.get('xwayland')
 		),
 	)
 endif
+
+test(
+	'xcursor',
+	executable('test-xcursor', 'test_xcursor.c', dependencies: wlroots),
+)
