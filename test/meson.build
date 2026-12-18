@@ -67,3 +67,16 @@ test(
 		dependencies: [wlroots, wayland_client_test_dep],
 	),
 )
+
+test(
+	'xdg_popup',
+	executable(
+		'test-xdg-popup',
+		[
+			'test_xdg_popup.c',
+			protocols_code['xdg-shell'],
+			protocols_client_header['xdg-shell'],
+		],
+		dependencies: [wlroots, wayland_client_test_dep],
+	),
+)
