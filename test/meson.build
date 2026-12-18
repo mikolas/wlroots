@@ -54,3 +54,16 @@ test(
 		dependencies: [wlroots, wayland_client_test_dep],
 	),
 )
+
+test(
+	'virtual_keyboard',
+	executable(
+		'test-virtual-keyboard',
+		[
+			'test_virtual_keyboard.c',
+			protocols_client_header['virtual-keyboard-unstable-v1'],
+			protocols_code['virtual-keyboard-unstable-v1'],
+		],
+		dependencies: [wlroots, wayland_client_test_dep],
+	),
+)

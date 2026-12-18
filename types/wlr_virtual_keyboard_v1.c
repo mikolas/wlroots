@@ -1,13 +1,17 @@
 #include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include <sys/mman.h>
 #include <wlr/interfaces/wlr_keyboard.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_virtual_keyboard_v1.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
 #include "virtual-keyboard-unstable-v1-protocol.h"
+
+// Upper bound on client-supplied keymap size to prevent excessive allocation
+#define MAX_KEYMAP_SIZE (4 * 1024 * 1024)
 
 static const struct wlr_keyboard_impl keyboard_impl = {
 	.name = "virtual-keyboard",
@@ -41,14 +45,14 @@ static void virtual_keyboard_keymap(struct wl_client *client,
 	struct wlr_virtual_keyboard_v1 *keyboard =
 		wlr_virtual_keyboard_v1_from_resource(resource);
 	if (keyboard == NULL) {
-		return;
+		goto error_fd;
 	}
 
 	if (!wl_keyboard_keymap_format_is_valid(format, 1)) {
 		wl_resource_post_error(resource,
 			ZWP_VIRTUAL_KEYBOARD_V1_ERROR_INVALID_KEYMAP_FORMAT,
 			"Invalid keymap format");
-		return;
+		goto error_fd;
 	}
 
 	if (format == WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP) {
@@ -57,31 +61,89 @@ static void virtual_keyboard_keymap(struct wl_client *client,
 		return;
 	}
 
+	if (size == 0 || size > MAX_KEYMAP_SIZE) {
+		wlr_log(WLR_ERROR, "Invalid virtual keyboard keymap size: %u", size);
+		wl_resource_post_error(resource,
+			ZWP_VIRTUAL_KEYBOARD_V1_ERROR_INVALID_KEYMAP_FORMAT,
+			"Invalid keymap size");
+		goto error_fd;
+	}
+
+	// Refuse to block when reading
+	int fd_flags = fcntl(fd, F_GETFL, 0);
+	if (fd_flags == -1) {
+		wlr_log_errno(WLR_ERROR, "Failed to get virtual keyboard keymap FD flags");
+		wl_resource_post_error(resource,
+			ZWP_VIRTUAL_KEYBOARD_V1_ERROR_INVALID_KEYMAP_FORMAT,
+			"Failed to read keymap");
+		goto error_fd;
+	}
+	if (fcntl(fd, F_SETFL, fd_flags | O_NONBLOCK) == -1) {
+		wlr_log_errno(WLR_ERROR, "Failed to set virtual keyboard keymap FD flags");
+		wl_resource_post_error(resource,
+			ZWP_VIRTUAL_KEYBOARD_V1_ERROR_INVALID_KEYMAP_FORMAT,
+			"Failed to read keymap");
+		goto error_fd;
+	}
+
+	char *data = malloc(size);
+	if (data == NULL) {
+		wl_client_post_no_memory(client);
+		goto error_fd;
+	}
+
+	size_t total_read = 0;
+	while (total_read < size) {
+		ssize_t n_read = pread(fd, data + total_read, size - total_read,
+			total_read);
+		if (n_read < 0) {
+			if (errno == EINTR) {
+				continue;
+			}
+			wlr_log_errno(WLR_ERROR, "Failed to read virtual keyboard keymap");
+			wl_resource_post_error(resource,
+				ZWP_VIRTUAL_KEYBOARD_V1_ERROR_INVALID_KEYMAP_FORMAT,
+				"Failed to read keymap");
+			goto error_data;
+		}
+		if (n_read == 0) {
+			wlr_log(WLR_ERROR,
+				"Virtual keyboard keymap truncated: expected %u bytes, got %zu",
+				size, total_read);
+			wl_resource_post_error(resource,
+				ZWP_VIRTUAL_KEYBOARD_V1_ERROR_INVALID_KEYMAP_FORMAT,
+				"Keymap is truncated");
+			goto error_data;
+		}
+		total_read += (size_t)n_read;
+	}
+	close(fd);
+
 	struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
 	if (!context) {
-		goto context_fail;
-	}
-	void *data = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
-	if (data == MAP_FAILED) {
-		goto fd_fail;
+		free(data);
+		wl_client_post_no_memory(client);
+		return;
 	}
 	struct xkb_keymap *keymap = xkb_keymap_new_from_buffer(context, data, size,
 		XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
-	munmap(data, size);
+	free(data);
 	if (!keymap) {
-		goto keymap_fail;
+		xkb_context_unref(context);
+		wl_resource_post_error(resource,
+			ZWP_VIRTUAL_KEYBOARD_V1_ERROR_INVALID_KEYMAP_FORMAT,
+			"Failed to compile keymap");
+		return;
 	}
 	wlr_keyboard_set_keymap(&keyboard->keyboard, keymap);
 	keyboard->has_keymap = true;
 	xkb_keymap_unref(keymap);
 	xkb_context_unref(context);
-	close(fd);
 	return;
-keymap_fail:
-fd_fail:
-	xkb_context_unref(context);
-context_fail:
-	wl_client_post_no_memory(client);
+
+error_data:
+	free(data);
+error_fd:
 	close(fd);
 }
 
