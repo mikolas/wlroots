@@ -179,6 +179,10 @@ if get_option('examples')
 	subdir('tinywl')
 endif
 
+if not meson.is_subproject()
+	subdir('test')
+endif
+
 pkgconfig = import('pkgconfig')
 pkgconfig.generate(
 	lib_wlr,

@@ -1,0 +1,24 @@
+# Used to test internal symbols
+lib_wlr_internal = static_library(
+	versioned_name + '-internal',
+	objects: lib_wlr.extract_all_objects(recursive: false),
+	dependencies: wlr_deps,
+	include_directories: [wlr_inc],
+	install: false,
+)
+
+if features.get('drm-backend')
+	test(
+		'drm_lease_v1',
+		executable(
+			'test-drm-lease-v1',
+			[
+				'test_drm_lease_v1.c',
+				protocols_code['drm-lease-v1'],
+				protocols_server_header['drm-lease-v1'],
+			],
+			dependencies: wlr_deps,
+			include_directories: wlr_inc,
+		),
+	)
+endif
