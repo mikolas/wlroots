@@ -290,9 +290,19 @@ static void xdg_popup_handle_grab(struct wl_client *client,
 			"xdg_popup is already mapped");
 		return;
 	}
+	if (popup->seat != NULL) {
+		wl_resource_post_error(popup->resource,
+			XDG_POPUP_ERROR_INVALID_GRAB,
+			"xdg_popup is already grabbed");
+		return;
+	}
 
 	struct wlr_xdg_popup_grab *popup_grab = get_xdg_shell_popup_grab_from_seat(
 		popup->base->client->shell, seat_client->seat);
+	if (popup_grab == NULL) {
+		wl_resource_post_no_memory(popup->resource);
+		return;
+	}
 
 	if (!wl_list_empty(&popup->base->popups)) {
 		wl_resource_post_error(popup->base->client->resource,
