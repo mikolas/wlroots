@@ -123,3 +123,14 @@ test(
 		dependencies: [wlroots, wayland_client_test_dep],
 	),
 )
+
+test(
+	'screencopy',
+	executable(
+		'test-screencopy',
+		'test_screencopy.c',
+		link_with: lib_wlr_internal,
+		dependencies: wlr_deps,
+		include_directories: wlr_inc,
+	),
+)
