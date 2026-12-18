@@ -398,6 +398,7 @@ bool vulkan_submit_stage_wait(struct wlr_vk_renderer *renderer) {
 
 	uint64_t timeline_point = vulkan_end_command_buffer(cb, renderer);
 	if (timeline_point == 0) {
+		vulkan_reset_command_buffer(cb);
 		return false;
 	}
 
@@ -417,6 +418,7 @@ bool vulkan_submit_stage_wait(struct wlr_vk_renderer *renderer) {
 	VkResult res = vkQueueSubmit(renderer->dev->queue, 1, &submit_info, VK_NULL_HANDLE);
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("vkQueueSubmit", res);
+		vulkan_reset_command_buffer(cb);
 		return false;
 	}
 
@@ -613,6 +615,7 @@ void vulkan_reset_command_buffer(struct wlr_vk_command_buffer *cb) {
 	}
 
 	cb->recording = false;
+	cb->timeline_point = 0;
 
 	VkResult res = vkResetCommandBuffer(cb->vk, 0);
 	if (res != VK_SUCCESS) {

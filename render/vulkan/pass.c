@@ -626,8 +626,6 @@ skip_render_buffer:
 		stage_submit.pWaitSemaphoreInfos = &stage_wait;
 	}
 
-	renderer->stage.last_timeline_point = stage_timeline_point;
-
 	uint64_t render_timeline_point = vulkan_end_command_buffer(render_cb, renderer);
 	if (render_timeline_point == 0) {
 		goto error;
@@ -689,6 +687,8 @@ skip_render_buffer:
 		wlr_vk_error("vkQueueSubmit", res);
 		goto error;
 	}
+
+	renderer->stage.last_timeline_point = stage_timeline_point;
 
 	free(render_wait);
 
