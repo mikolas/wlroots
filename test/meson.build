@@ -102,6 +102,19 @@ test(
 )
 
 test(
+	'tearing_control_v1',
+	executable(
+		'test-tearing-control-v1',
+		[
+			'test_tearing_control_v1.c',
+			protocols_code['tearing-control-v1'],
+			protocols_client_header['tearing-control-v1'],
+		],
+		dependencies: [wlroots, wayland_client_test_dep],
+	),
+)
+
+test(
 	'kfx_scene_damage',
 	executable(
 		'test-kfx-scene-damage',
