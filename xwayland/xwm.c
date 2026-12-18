@@ -1462,7 +1462,7 @@ static void xwm_handle_property_notify(struct wlr_xwm *xwm,
 	free(reply);
 }
 
-static void xwm_handle_surface_id_message(struct wlr_xwm *xwm,
+void xwm_handle_surface_id_message(struct wlr_xwm *xwm,
 		xcb_client_message_event_t *ev) {
 	struct wlr_xwayland_surface *xsurface = lookup_surface(xwm, ev->window);
 	if (xsurface == NULL) {
@@ -1493,6 +1493,12 @@ static void xwm_handle_surface_id_message(struct wlr_xwm *xwm,
 		}
 
 		struct wlr_surface *surface = wlr_surface_from_resource(resource);
+		if (wlr_xwayland_surface_try_from_wlr_surface(surface) != NULL) {
+			wlr_log(WLR_DEBUG, "Received client message WL_SURFACE_ID "
+				"for X11 window %u but wl_surface is already associated",
+				ev->window);
+			return;
+		}
 		xwayland_surface_associate(xwm, xsurface, surface);
 	} else {
 		xsurface->surface_id = id;
@@ -1501,13 +1507,18 @@ static void xwm_handle_surface_id_message(struct wlr_xwm *xwm,
 	}
 }
 
-static void xwm_handle_surface_serial_message(struct wlr_xwm *xwm,
+void xwm_handle_surface_serial_message(struct wlr_xwm *xwm,
 		xcb_client_message_event_t *ev) {
 	struct wlr_xwayland_surface *xsurface = lookup_surface(xwm, ev->window);
 	if (xsurface == NULL) {
 		wlr_log(WLR_DEBUG,
 			"Received client message WL_SURFACE_SERIAL but no X11 window %u",
 			ev->window);
+		return;
+	}
+	if (xsurface->surface != NULL) {
+		wlr_log(WLR_DEBUG, "Received client message WL_SURFACE_SERIAL "
+			"for an already-associated X11 window %u", ev->window);
 		return;
 	}
 	if (xsurface->serial != 0) {
@@ -1518,13 +1529,26 @@ static void xwm_handle_surface_serial_message(struct wlr_xwm *xwm,
 
 	uint32_t serial_lo = ev->data.data32[0];
 	uint32_t serial_hi = ev->data.data32[1];
-	xsurface->serial = ((uint64_t)serial_hi << 32) | serial_lo;
+	uint64_t serial = ((uint64_t)serial_hi << 32) | serial_lo;
+	if (serial == 0) {
+		wlr_log(WLR_DEBUG, "Received client message WL_SURFACE_SERIAL "
+			"with invalid zero serial for X11 window %u", ev->window);
+		return;
+	}
 
 	struct wlr_surface *surface = wlr_xwayland_shell_v1_surface_from_serial(
-		xwm->xwayland->shell_v1, xsurface->serial);
+		xwm->xwayland->shell_v1, serial);
 	if (surface != NULL) {
+		if (wlr_xwayland_surface_try_from_wlr_surface(surface) != NULL) {
+			wlr_log(WLR_DEBUG, "Received client message WL_SURFACE_SERIAL "
+				"for X11 window %u but wl_surface is already associated",
+				ev->window);
+			return;
+		}
+		xsurface->serial = serial;
 		xwayland_surface_associate(xwm, xsurface, surface);
 	} else {
+		xsurface->serial = serial;
 		wl_list_remove(&xsurface->unpaired_link);
 		wl_list_insert(&xwm->unpaired_surfaces, &xsurface->unpaired_link);
 	}
@@ -2105,7 +2129,7 @@ static int x11_event_handler(int fd, uint32_t mask, void *data) {
 	return count;
 }
 
-static void handle_compositor_new_surface(struct wl_listener *listener,
+void xwm_handle_compositor_new_surface(struct wl_listener *listener,
 		void *data) {
 	struct wlr_xwm *xwm =
 		wl_container_of(listener, xwm, compositor_new_surface);
@@ -2117,6 +2141,12 @@ static void handle_compositor_new_surface(struct wl_listener *listener,
 	}
 
 	wlr_log(WLR_DEBUG, "New xwayland surface: %p", surface);
+
+	if (wlr_xwayland_surface_try_from_wlr_surface(surface) != NULL) {
+		wlr_log(WLR_DEBUG, "Ignoring new xwayland surface %p: "
+			"wl_surface is already associated", surface);
+		return;
+	}
 
 	uint32_t surface_id = wl_resource_get_id(surface->resource);
 	struct wlr_xwayland_surface *xsurface;
@@ -2139,10 +2169,16 @@ static void handle_compositor_destroy(struct wl_listener *listener,
 	wl_list_init(&xwm->compositor_destroy.link);
 }
 
-static void handle_shell_v1_new_surface(struct wl_listener *listener,
+void xwm_handle_shell_v1_new_surface(struct wl_listener *listener,
 		void *data) {
 	struct wlr_xwm *xwm = wl_container_of(listener, xwm, shell_v1_new_surface);
 	struct wlr_xwayland_surface_v1 *shell_surface = data;
+
+	if (wlr_xwayland_surface_try_from_wlr_surface(shell_surface->surface) != NULL) {
+		wlr_log(WLR_DEBUG, "Ignoring xwayland_surface_v1 %p: "
+			"wl_surface is already associated", shell_surface);
+		return;
+	}
 
 	struct wlr_xwayland_surface *xsurface;
 	wl_list_for_each(xsurface, &xwm->unpaired_surfaces, unpaired_link) {
@@ -2683,14 +2719,14 @@ struct wlr_xwm *xwm_create(struct wlr_xwayland *xwayland, int wm_fd) {
 	xwm_selection_init(&xwm->primary_selection, xwm, xwm->atoms[PRIMARY]);
 	xwm_selection_init(&xwm->dnd_selection, xwm, xwm->atoms[DND_SELECTION]);
 
-	xwm->compositor_new_surface.notify = handle_compositor_new_surface;
+	xwm->compositor_new_surface.notify = xwm_handle_compositor_new_surface;
 	wl_signal_add(&xwayland->compositor->events.new_surface,
 		&xwm->compositor_new_surface);
 	xwm->compositor_destroy.notify = handle_compositor_destroy;
 	wl_signal_add(&xwayland->compositor->events.destroy,
 		&xwm->compositor_destroy);
 
-	xwm->shell_v1_new_surface.notify = handle_shell_v1_new_surface;
+	xwm->shell_v1_new_surface.notify = xwm_handle_shell_v1_new_surface;
 	wl_signal_add(&xwayland->shell_v1->events.new_surface,
 		&xwm->shell_v1_new_surface);
 	xwm->shell_v1_destroy.notify = handle_shell_v1_destroy;
