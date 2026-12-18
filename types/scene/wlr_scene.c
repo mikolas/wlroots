@@ -2383,12 +2383,17 @@ static bool scene_output_combine_color_transforms(
 		wlr_color_transfer_function_get_default_luminance(
 			WLR_COLOR_TRANSFER_FUNCTION_SRGB, &srgb_lum);
 		wlr_color_transfer_function_get_default_luminance(img_desc->transfer_function, &dst_lum);
-		float sdr_white_nits = kfx_output_get_sdr_white_nits(scene_output->output);
-		if (sdr_white_nits > 0.0f) {
-			dst_lum.reference = sdr_white_nits;
+		bool is_pq = img_desc->transfer_function == WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ;
+		if (is_pq) {
+			float sdr_white_nits = kfx_output_get_sdr_white_nits(scene_output->output);
+			if (sdr_white_nits > 0.0f) {
+				dst_lum.reference = sdr_white_nits;
+			}
 		}
 		float luminance_multiplier = get_luminance_multiplier(&srgb_lum, &dst_lum);
-		luminance_multiplier *= kfx_output_get_brightness(scene_output->output);
+		if (is_pq) {
+			luminance_multiplier *= kfx_output_get_brightness(scene_output->output);
+		}
 		for (int i = 0; i < 9; ++i) {
 			matrix[i] *= luminance_multiplier;
 		}
@@ -2604,23 +2609,23 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 
 	wlr_output_state_set_damage(state, &scene_output->pending_commit_damage);
 
-	bool kfx_active = kfx_output_requires_two_pass(output);
-	if (!kfx_active) {
-		for (int i = 0; i < list_len; i++) {
-			if (kfx_scene_node_get_hook(list_data[i].node) != NULL) {
-				kfx_active = true;
-				break;
-			}
+	bool kfx_has_node_hook = false;
+	for (int i = 0; i < list_len; i++) {
+		if (kfx_scene_node_get_hook(list_data[i].node) != NULL) {
+			kfx_has_node_hook = true;
+			break;
 		}
 	}
+	bool kfx_blocks_scanout = kfx_has_node_hook ||
+		kfx_output_blocks_direct_scanout(output, output_description);
 
 	// We only want to try direct scanout if:
 	// - There is only one entry in the render list
-	// - No effect hooks are attached to the output or rendered nodes
+	// - No scanout-blocking effect hooks are attached to the output or rendered nodes
 	// - There are no color transforms that need to be applied
 	// - Damage highlight debugging is not enabled
 	enum scene_direct_scanout_result scanout_result = SCANOUT_INELIGIBLE;
-	if (!kfx_active && options->color_transform == NULL && !render_gamma_lut &&
+	if (!kfx_blocks_scanout && options->color_transform == NULL && !render_gamma_lut &&
 			list_len == 1 && debug_damage != WLR_SCENE_DEBUG_DAMAGE_HIGHLIGHT) {
 		scanout_result = scene_entry_try_direct_scanout(&list_data[0], state, &render_data);
 	}
@@ -2696,6 +2701,8 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 		}
 	}
 
+	bool kfx_two_pass = kfx_has_node_hook ||
+		kfx_output_requires_two_pass(output, output_description);
 	scene_output->in_point++;
 	struct wlr_render_pass *render_pass = wlr_kfx_renderer_begin_buffer_pass(
 			output->renderer, buffer, &(struct wlr_buffer_pass_options){
@@ -2703,7 +2710,7 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 		.color_transform = scene_output->combined_color_transform,
 		.signal_timeline = scene_output->in_timeline,
 		.signal_point = scene_output->in_point,
-	}, kfx_active);
+	}, kfx_two_pass);
 	if (render_pass == NULL) {
 		wlr_buffer_unlock(buffer);
 		return false;
