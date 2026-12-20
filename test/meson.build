@@ -154,3 +154,18 @@ test(
 		include_directories: wlr_inc,
 	),
 )
+
+test(
+	'layer_shell',
+	executable(
+		'test-layer-shell',
+		[
+			'test_layer_shell.c',
+			protocols_code['xdg-shell'],
+			protocols_client_header['xdg-shell'],
+			protocols_code['wlr-layer-shell-unstable-v1'],
+			protocols_client_header['wlr-layer-shell-unstable-v1'],
+		],
+		dependencies: [wlroots, wayland_client_test_dep],
+	),
+)
